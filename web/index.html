@@ -1,0 +1,1199 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台股殖利率</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --text: #191919;
+  --text-2: #5f6368;
+  --border: rgba(11, 11, 11, 0.10);
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --accent: #257de0;
+  --accent-ink: #1b64be;
+  --accent-wash: rgba(37, 125, 224, 0.10);
+  --series: #257de0;
+  --good: #006c10;
+  --notice-bg: #fff6dc;
+  --notice-ink: #6b4a00;
+  --danger: #c62f30;
+  --shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+  --radius: 10px;
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft JhengHei", "PingFang TC", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --bg: #0b0b0b;
+    --surface: #191919;
+    --surface-2: #232323;
+    --text: #efefef;
+    --text-2: #9c9c9c;
+    --border: rgba(255, 255, 255, 0.10);
+    --grid: #303030;
+    --axis: #474747;
+    --accent: #338ced;
+    --accent-ink: #84b9f3;
+    --accent-wash: rgba(51, 140, 237, 0.14);
+    --series: #338ced;
+    --good: #53c556;
+    --notice-bg: #33290d;
+    --notice-ink: #f3d385;
+    --danger: #eb6263;
+    --shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b0b0b; --surface: #191919; --surface-2: #232323; --text: #efefef; --text-2: #9c9c9c;
+  --border: rgba(255, 255, 255, 0.10); --grid: #303030; --axis: #474747; --accent: #338ced;
+  --accent-ink: #84b9f3; --accent-wash: rgba(51, 140, 237, 0.14); --series: #338ced; --good: #53c556;
+  --notice-bg: #33290d; --notice-ink: #f3d385; --danger: #eb6263; --shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--accent-ink); }
+.wrap { max-width: 1400px; margin: 0 auto; padding: 0 16px; }
+
+header.top { background: var(--surface); border-bottom: 1px solid var(--border); }
+header.top .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding-top: 14px; padding-bottom: 14px; }
+.brand h1 { font-size: 20px; margin: 0; font-weight: 650; letter-spacing: 0.02em; }
+.brand .sub { color: var(--text-2); font-size: 13px; }
+.status { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  background: var(--surface-2); color: var(--text-2); font-size: 13px; white-space: nowrap; }
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+.pill.ok .dot { background: var(--good); }
+.pill.warn .dot { background: #e3a008; }
+.pill.bad .dot { background: var(--danger); }
+.pill.run .dot { background: var(--accent); animation: pulse 1s infinite alternate; }
+@keyframes pulse { from { opacity: 0.3; } to { opacity: 1; } }
+.btn { border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 6px 14px;
+  cursor: pointer; white-space: nowrap; }
+.btn:hover { background: var(--surface-2); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: 0.5; cursor: default; }
+
+.notice { background: var(--notice-bg); color: var(--notice-ink); border-radius: var(--radius); padding: 10px 14px;
+  margin-top: 14px; font-size: 13px; }
+.notice summary { cursor: pointer; }
+.notice pre { white-space: pre-wrap; margin: 8px 0 0; font: inherit; }
+
+nav.tabs { display: flex; gap: 4px; margin-top: 16px; border-bottom: 1px solid var(--border); }
+nav.tabs button { border: 0; background: none; padding: 8px 14px; cursor: pointer; color: var(--text-2);
+  border-bottom: 2px solid transparent; margin-bottom: -1px; }
+nav.tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin: 14px 0 10px; }
+.filters input[type="search"] { flex: 1 1 220px; min-width: 0; max-width: 340px; padding: 7px 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.seg button { border: 0; background: none; padding: 6px 12px; cursor: pointer; color: var(--text-2); }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button[aria-pressed="true"] { background: var(--accent-wash); color: var(--accent-ink); font-weight: 600; }
+.num-filter { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); white-space: nowrap; }
+.num-filter input { width: 64px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.filters .spacer { flex: 1 0 0; }
+.count { color: var(--text-2); font-size: 13px; }
+
+.table-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.table-scroll { overflow: auto; max-height: calc(100vh - 260px); min-height: 240px; }
+table.data { border-collapse: separate; border-spacing: 0; width: 100%; font-variant-numeric: tabular-nums; }
+table.data th, table.data td { padding: 8px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; text-align: right; }
+table.data th { position: sticky; top: 0; background: var(--surface); z-index: 1; font-weight: 600; color: var(--text-2);
+  font-size: 12.5px; cursor: pointer; user-select: none; box-shadow: inset 0 -1px 0 var(--axis); }
+table.data th:hover { color: var(--text); }
+table.data th .arrow { display: inline-block; width: 1em; color: var(--accent-ink); }
+table.data th.l, table.data td.l { text-align: left; }
+table.data tbody tr { cursor: pointer; }
+table.data tbody tr:hover, table.data tbody tr:focus-visible { background: var(--accent-wash); outline: none; }
+td.name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+td.muted, .muted { color: var(--text-2); }
+.warn-text { color: var(--notice-ink); background: var(--notice-bg); border-radius: 3px; padding: 0 3px; font-weight: 600; }
+.badge { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2);
+  color: var(--text-2); margin-right: 4px; }
+.badge.etf { background: var(--accent-wash); color: var(--accent-ink); }
+.pager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--border); }
+.empty { padding: 48px 16px; text-align: center; color: var(--text-2); }
+footer { color: var(--text-2); font-size: 12.5px; padding: 18px 0 32px; }
+
+/* 個股面板 */
+.backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); opacity: 0; pointer-events: none; transition: opacity 0.15s; z-index: 10; }
+.backdrop.open { opacity: 1; pointer-events: auto; }
+aside.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 100vw); background: var(--bg);
+  box-shadow: var(--shadow); transform: translateX(100%); transition: transform 0.2s ease; z-index: 11;
+  display: flex; flex-direction: column; }
+aside.drawer.open { transform: none; }
+.drawer-head { display: flex; align-items: flex-start; gap: 12px; padding: 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.drawer-head h2 { margin: 0; font-size: 18px; }
+.drawer-head .close { margin-left: auto; }
+.drawer-body { overflow: auto; padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; }
+.tile .label { color: var(--text-2); font-size: 12.5px; }
+.tile .value { font-size: 20px; font-weight: 600; }
+.tile .hint { color: var(--text-2); font-size: 12px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
+.card h3 { margin: 0 0 2px; font-size: 15px; }
+.card .sub { color: var(--text-2); font-size: 12.5px; margin-bottom: 10px; }
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: var(--text-2); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border);
+  box-shadow: var(--shadow); border-radius: 8px; padding: 7px 10px; font-size: 12.5px; white-space: nowrap;
+  opacity: 0; transition: opacity 0.08s; z-index: 2; }
+.tip b { font-weight: 600; }
+table.mini { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; font-size: 13px; }
+table.mini th, table.mini td { padding: 5px 8px; border-bottom: 1px solid var(--grid); text-align: right; white-space: nowrap; }
+table.mini th { color: var(--text-2); font-weight: 600; font-size: 12px; }
+table.mini th.l, table.mini td.l { text-align: left; }
+.mini-scroll { overflow-x: auto; }
+details.tableview summary { cursor: pointer; color: var(--accent-ink); font-size: 13px; margin-top: 8px; }
+
+/* 存股規劃 */
+.plan-form { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; margin-top: 16px; }
+.plan-form .big { display: inline-flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; }
+.plan-form .big input { width: 150px; font-size: 20px; font-weight: 600; padding: 6px 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--surface); font-variant-numeric: tabular-nums; }
+.plan-form .field { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); white-space: nowrap; }
+.plan-form .field input[type="number"] { width: 64px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.plan-form .check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); cursor: pointer; }
+.picks { margin-top: 16px; }
+.picks form, #pickList, .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.picks input { background: var(--surface); padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; }
+.picks input[type="search"] { flex: 1 1 210px; min-width: 0; max-width: 340px; }
+.picks input[type="number"] { width: 104px; font-variant-numeric: tabular-nums; }
+.picks label { white-space: nowrap; }
+#pickList:not(:empty) { margin-top: 12px; }
+.pick { background: var(--accent-wash); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+.pick input { padding-block: 3px; }
+#pickError { color: var(--danger); font-size: 13px; }
+.split-label { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums; }
+.split-label b { color: var(--accent-ink); }
+.split-track { height: 8px; background: var(--axis); border-radius: 4px; margin: 8px 0; overflow: hidden; }
+.split-track div { height: 100%; background: var(--accent); }
+#planOut { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 16px; transition: opacity 0.15s; }
+#planOut.busy { opacity: 0.55; }
+#planOut .tiles { grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); }
+#planOut .tile .value { white-space: nowrap; }
+.tile.hero .value { font-size: 24px; }
+.compare { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--text-2); font-size: 13px; }
+.compare button { border: 1px solid var(--border); background: var(--surface); border-radius: 8px; padding: 4px 10px; cursor: pointer;
+  font-variant-numeric: tabular-nums; color: var(--text-2); }
+.compare button[aria-pressed="true"] { background: var(--accent-wash); color: var(--accent-ink); font-weight: 600; border-color: transparent; }
+table.data td.act { width: 1%; }
+.link-btn { border: 0; background: none; color: var(--accent-ink); cursor: pointer; padding: 2px 4px; font-size: 13px; }
+.link-btn:hover { text-decoration: underline; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--text-2); font-size: 13px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 4px 2px 10px;
+  background: var(--surface); color: var(--text); }
+.chip button { border: 0; background: none; cursor: pointer; color: var(--text-2); padding: 0 4px; font-size: 15px; line-height: 1; }
+.reasons { color: var(--text-2); font-size: 13px; }
+.card .table-scroll { max-height: none; min-height: 0; }
+.method { color: var(--text-2); font-size: 13.5px; }
+.method summary { cursor: pointer; color: var(--accent-ink); }
+.method ul { margin: 8px 0 0; padding-left: 20px; }
+.method li { margin: 4px 0; }
+
+@media (max-width: 640px) {
+  .status { margin-left: 0; }
+  .table-scroll { max-height: none; }
+  .tile .value { font-size: 18px; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <div class="brand">
+      <h1>台股殖利率</h1>
+      <div class="sub" id="subtitle">上市、上櫃股票與 ETF・每日自動更新</div>
+    </div>
+    <div class="status">
+      <span class="pill" id="statusPill"><span class="dot"></span><span id="statusText">載入中…</span></span>
+      <button class="btn primary" id="updateBtn" type="button">立即更新</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="notices"></div>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-tab="all" type="button">總表</button>
+    <button role="tab" aria-selected="false" data-tab="upcoming" type="button">即將除息</button>
+    <button role="tab" aria-selected="false" data-tab="plan" type="button">存股規劃</button>
+  </nav>
+
+  <div id="listView">
+  <div class="filters" id="filters">
+    <input type="search" id="q" placeholder="搜尋代號或名稱，例如 0056、台積電" aria-label="搜尋代號或名稱">
+    <div class="seg" data-filter="market" role="group" aria-label="市場">
+      <button type="button" data-v="" aria-pressed="true">全部</button>
+      <button type="button" data-v="上市" aria-pressed="false">上市</button>
+      <button type="button" data-v="上櫃" aria-pressed="false">上櫃</button>
+    </div>
+    <div class="seg" data-filter="kind" role="group" aria-label="類型">
+      <button type="button" data-v="" aria-pressed="true">全部</button>
+      <button type="button" data-v="股票" aria-pressed="false">股票</button>
+      <button type="button" data-v="ETF" aria-pressed="false">ETF</button>
+    </div>
+    <label class="num-filter">殖利率 ≥ <input type="number" id="minYield" step="0.5" min="0" placeholder="%"></label>
+    <label class="num-filter" id="minAvgWrap">近5年均殖利率 ≥ <input type="number" id="minAvg" step="0.5" min="0" placeholder="%"></label>
+    <label class="num-filter" id="minPaidWrap">近10年配息 ≥ <input type="number" id="minPaid" step="1" min="0" max="20" placeholder="年"></label>
+    <span class="spacer"></span>
+    <a class="btn" href="/api/csv/main" download>下載總表 CSV</a>
+    <a class="btn" href="/api/csv/history" download>下載歷年配息 CSV</a>
+  </div>
+
+  <div class="table-card">
+    <div class="table-scroll" id="tableScroll">
+      <table class="data" id="table" aria-describedby="countText">
+        <thead><tr id="thead"></tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+      <div class="empty" id="empty" hidden></div>
+    </div>
+    <div class="pager">
+      <span class="count" id="countText"></span>
+      <button class="btn" id="prev" type="button" disabled>上一頁</button>
+      <span class="count" id="pageText"></span>
+      <button class="btn" id="next" type="button" disabled>下一頁</button>
+    </div>
+  </div>
+  </div>
+
+  <section id="planView" hidden>
+    <div class="plan-form">
+      <label class="big">每個月想領 <input type="number" id="pMonthly" min="1" step="1000" inputmode="numeric"> 元</label>
+      <div class="field">怎麼算
+        <div class="seg" data-p="mode" role="group" aria-label="怎麼算">
+          <button type="button" data-v="avg">平均每月</button>
+          <button type="button" data-v="every">每個月都要入帳</button>
+        </div>
+      </div>
+      <div class="field">至少連續配息
+        <div class="seg" data-p="years" role="group" aria-label="至少連續配息幾年">
+          <button type="button" data-v="3">3 年</button>
+          <button type="button" data-v="5">5 年</button>
+          <button type="button" data-v="10">10 年</button>
+        </div>
+      </div>
+      <div class="field">標的
+        <div class="seg" data-p="kind" role="group" aria-label="標的">
+          <button type="button" data-v="">股票和 ETF</button>
+          <button type="button" data-v="ETF">只要 ETF</button>
+          <button type="button" data-v="股票">只要股票</button>
+        </div>
+      </div>
+      <div class="field">二代健保補充保費
+        <div class="seg" data-p="nhi" role="group" aria-label="二代健保補充保費">
+          <button type="button" data-v="deduct" title="單筆股利、利息達 2 萬元扣 2.11%，用扣完的金額算">扣掉補充保費</button>
+          <button type="button" data-v="avoid" title="限制每一檔的股數，讓每一筆要算補充保費的金額都不到 2 萬元">每筆壓在 2 萬以下</button>
+        </div>
+      </div>
+      <label class="field">至少分散 <input type="number" id="pK" min="1" max="30" step="1"> 檔</label>
+      <label class="check"><input type="checkbox" id="pKeepUneven"> 也列入配息忽高忽低的</label>
+      <label class="check"><input type="checkbox" id="pKeepLoss"> 也列入「賺股息、賠價差」的</label>
+      <label class="check"><input type="checkbox" id="pCountEq"> ETF 的收益平準金也算收入</label>
+    </div>
+    <section class="card picks" aria-labelledby="picksTitle">
+      <h3 id="picksTitle">必選持股</h3>
+      <div class="sub">可指定多檔，每張為 1,000 股。試算會保留最低股數，並依月領目標和分散上限搭配其他標的。留空即全自動配置。</div>
+      <form id="pickForm">
+        <input type="search" id="pickSearch" list="pickOptions" placeholder="輸入代號或名稱，例如 2330、台積電" aria-label="搜尋必選股票或 ETF" autocomplete="off" required>
+        <datalist id="pickOptions"></datalist>
+        <label>至少 <input type="number" id="pickShares" value="1" min="1" step="1" inputmode="numeric" required> 股</label>
+        <button type="submit" class="btn primary">加入必選</button>
+        <span id="pickError" role="alert"></span>
+      </form>
+      <div id="pickList"></div>
+    </section>
+    <div id="planOut"></div>
+  </section>
+
+  <footer>
+    資料來源：臺灣證券交易所、證券櫃檯買賣中心公開資料。股票殖利率為交易所公布值；ETF 殖利率＝近 12 個月現金配息 ÷ 收盤價；
+    近 N 年平均殖利率＝每次配息 ÷ 除息前收盤價的加總 ÷ N（不受股票分割影響）。歷史配息不代表未來，特別高的數字多半是一次性配息，請自行查證。
+  </footer>
+</main>
+
+<div class="backdrop" id="backdrop"></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="dTitle">
+  <div class="drawer-head">
+    <div>
+      <h2 id="dTitle"></h2>
+      <div class="muted" id="dSub"></div>
+    </div>
+    <button class="btn close" id="dClose" type="button" aria-label="關閉">關閉</button>
+  </div>
+  <div class="drawer-body" id="dBody"></div>
+</aside>
+
+<!--TWYIELD_PAGES-->
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const isPages = !!$('script[src="./pages.js"]');
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const pct = v => v == null ? "—" : v.toFixed(2) + "%";
+const money = v => v == null || v === "" || isNaN(v) ? "—" : (+(+v).toFixed(4)).toString();
+const price = v => v == null ? "—" : v.toLocaleString("zh-TW", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const nameCell = r => `<td class="l name" title="${esc(r.note || "")}">${esc(r.name)}${r.note ? " *" : ""}</td>`;
+const badges = r => `<span class="badge">${esc(r.market)}</span><span class="badge ${r.kind === "ETF" ? "etf" : ""}">${esc(r.kind)}</span>`;
+const tileHTML = ([l, v, h], cls = "") =>
+  `<div class="tile${cls ? " " + cls : ""}"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div>${h ? `<div class="hint">${esc(h)}</div>` : ""}</div>`;
+// 配息來源組成，例如「股利 18%・資本利得 82%」；收益平準金（等於拿回本金）特別標出來
+const MIX = [["dividend", "股利"], ["interest", "利息"], ["equalization", "平準金"], ["capital", "資本利得"], ["other", "其他"]];
+// 投信公告的比例加起來不到 100% 時，差額標成「未說明」（算補充保費時當作要算）
+function mixText(m) {
+  if (!m) return "";
+  const parts = MIX.filter(([k]) => m[k] >= 0.5).map(([k, l]) =>
+    k === "equalization" ? `<b class="warn-text">${l} ${m[k].toFixed(0)}%</b>` : `${l} ${m[k].toFixed(0)}%`);
+  const rest = 100 - MIX.reduce((s, [k]) => s + m[k], 0);
+  if (rest >= 0.5) parts.push(`<span class="muted">未說明 ${rest.toFixed(0)}%</span>`);
+  return parts.join("・");
+}
+const PAGE = 100;
+
+const state = {
+  view: undefined, status: null, tab: "all", page: 0, // undefined 尚未取得總表，null 代表資料庫空白
+  sort: {key: "yield", dir: -1},
+  f: {q: "", market: "", kind: "", minYield: null, minAvg: null, minPaid: null},
+};
+
+// ---------- 資料 ----------
+async function getJSON(url) {
+  if (isPages) return window.twyieldPages.read(url);
+  const r = await fetch(url, {cache: "no-store"});
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+let statusTimer, checkingStatus = false, checkAgain = false, requestingUpdate = false;
+async function loadStatus() {
+  // 手動更新碰上輪詢時，等這一輪結束再查一次。
+  if (checkingStatus) {
+    checkAgain = true;
+    return;
+  }
+  clearTimeout(statusTimer);
+  checkingStatus = true;
+  let delay = 3000;
+  try {
+    const s = await getJSON("/api/status");
+    state.status = s;
+    renderStatus();
+    // 伺服器重算過資料（第一次更新完、每日更新、背景補抓的權息明細、別的程式更新）：重新載入總表和存股規劃
+    if (state.view === undefined || s.viewBuilt !== state.view?.built) {
+      const v = await getJSON("/api/view");
+      state.view = v.empty ? null : v;
+      renderPicks();
+      buildHead();
+      render();
+      if (state.tab === "plan") {
+        schedulePlan(0);
+      } else {
+        clearTimeout(planTimer);
+        planSeq++;
+        planData = null;
+      }
+    } else if (!state.view) {
+      render();
+    }
+    if (!s.running) delay = 60000;
+  } catch (e) {
+    $("#statusText").textContent = isPages ? "網站資料載入失敗，請重新整理" : "無法連線到程式，請確認 twyield 還在執行";
+    $("#statusPill").className = "pill bad";
+    $("#updateBtn").disabled = requestingUpdate;
+    if (!state.view) render();
+  } finally {
+    checkingStatus = false;
+    if (!isPages) statusTimer = setTimeout(loadStatus, checkAgain ? 0 : delay);
+    checkAgain = false;
+  }
+}
+
+// ---------- 狀態列 ----------
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.toLocaleString("zh-TW", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false});
+}
+
+function renderStatus() {
+  const s = state.status, pill = $("#statusPill"), txt = $("#statusText"), btn = $("#updateBtn");
+  btn.disabled = requestingUpdate || !!s.running;
+  const last = s.lastRun;
+  if (isPages) {
+    pill.className = "pill ok";
+    txt.textContent = "網站發布於 " + fmtTime(s.publishedAt);
+  } else if (s.running) {
+    pill.className = "pill run"; txt.textContent = "更新中…";
+  } else if (!last) {
+    pill.className = "pill"; txt.textContent = "還沒有更新過";
+  } else {
+    const cls = {ok: "ok", partial: "warn", failed: "bad"}[last.status] || "";
+    const word = {ok: "已更新", partial: "部分完成", failed: "更新失敗"}[last.status] || last.status;
+    pill.className = "pill " + cls;
+    txt.textContent = `${word}・${fmtTime(last.finished || last.started)}・每天 ${s.at || "18:30"} 自動更新`;
+  }
+  if (s.dataDate) $("#subtitle").textContent = `資料日期 ${s.dataDate}・上市、上櫃股票與 ETF`;
+
+  const notes = [];
+  if (last && last.message && last.status !== "ok" && !s.running) {
+    notes.push(`<details class="notice"><summary>上次更新有些資料沒抓到（點開看細節）</summary><pre>${esc(last.message)}</pre></details>`);
+  }
+  const miss = (s.coverage || []).filter(c => c.missing && c.missing.length);
+  if (miss.length) {
+    notes.push(`<div class="notice">歷年配息資料尚未齊全，${miss.map(c => `${esc(c.market)}缺 ${c.missing.join("、")} 年`).join("；")}。
+      缺資料的欄位會先空白，${isPages ? "待下次網站更新時補齊。" : "程式會自動逐步補齊。"}</div>`);
+  }
+  $("#notices").innerHTML = notes.join("");
+  const prog = $("#detProg");
+  if (prog && s.details) prog.textContent = `${s.details.done} / ${s.details.total}`;
+}
+
+$("#updateBtn").addEventListener("click", async () => {
+  if (isPages) return location.reload();
+  requestingUpdate = true;
+  $("#updateBtn").disabled = true;
+  try {
+    const r = await fetch("/api/update", {method: "POST", headers: {"X-Twyield": "1"}});
+    if (!r.ok && r.status !== 409) throw new Error(await r.text());
+  } catch (e) {
+    $("#updateBtn").disabled = false;
+    alert("無法開始更新：" + e.message);
+  } finally {
+    requestingUpdate = false;
+    await loadStatus();
+  }
+});
+
+// ---------- 欄位 ----------
+function columns() {
+  const v = state.view, wins = v ? v.wins : [];
+  const cols = [
+    {key: "code", label: "代號", l: true, get: r => r.code, td: r => esc(r.code)},
+    {key: "name", label: "名稱", l: true, get: r => r.name, td: r => esc(r.name), cls: "name"},
+    {key: "type", label: "類型", l: true, get: r => r.market + r.kind,
+      td: badges},
+    {key: "close", label: "收盤價", get: r => r.close, td: r => price(r.close)},
+    {key: "yield", label: "殖利率", title: "股票：交易所公布（最近年度股利÷收盤價）；ETF：近 12 個月現金配息÷收盤價",
+      get: r => r.yield, td: r => pct(r.yield) + (r.note ? " *" : "")},
+    {key: "div", label: "每股股利／近一年配息", title: "股票：最近年度每股股利；ETF：近 12 個月現金配息合計（元）",
+      get: r => r.div === "" ? null : +r.div, td: r => money(r.div === "" ? null : r.div)},
+  ];
+  wins.forEach((n, j) => cols.push({key: "y" + n, label: `近${n}年均殖利率`,
+    title: `近 ${n} 年每次現金配息÷除息前收盤價的加總÷${n}`, get: r => r.avgYield[j], td: r => pct(r.avgYield[j])}));
+  if (v) cols.push({key: "paid", label: `近${v.paidYears}年配息年數`, get: r => r.paid,
+    td: r => r.paid == null ? "—" : r.paid});
+  cols.push({key: "next", label: "下次除息", l: true, get: r => r.next ? r.next.date : null,
+    td: r => r.next ? `${r.next.date.slice(5)}　${money(r.next.cash)} 元` : `<span class="muted">—</span>`});
+  return cols;
+}
+
+function buildHead() {
+  const v = state.view;
+  if (v) {
+    const has5 = v.wins.includes(5);
+    $("#minAvgWrap").hidden = !has5;
+    $("#minPaidWrap").firstChild.textContent = `近${v.paidYears}年配息 ≥ `;
+  }
+  $("#thead").innerHTML = columns().map(c => {
+    const on = state.sort.key === c.key;
+    return `<th class="${c.l ? "l" : ""}" data-key="${c.key}" title="${esc(c.title || "")}" aria-sort="${on ? (state.sort.dir > 0 ? "ascending" : "descending") : "none"}">
+      ${esc(c.label)}<span class="arrow">${on ? (state.sort.dir > 0 ? "↑" : "↓") : ""}</span></th>`;
+  }).join("");
+}
+
+$("#thead").addEventListener("click", e => {
+  const th = e.target.closest("th");
+  if (!th) return;
+  const k = th.dataset.key;
+  state.sort = state.sort.key === k ? {key: k, dir: -state.sort.dir} : {key: k, dir: ["code", "name", "type", "next"].includes(k) ? 1 : -1};
+  state.page = 0;
+  buildHead();
+  render();
+});
+
+// ---------- 篩選與排序 ----------
+function filtered(cols) {
+  const v = state.view;
+  const f = state.f, q = f.q.trim().toLowerCase();
+  const i5 = v.wins.indexOf(5);
+  let rows = v.rows.filter(r =>
+    (!q || r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)) &&
+    (!f.market || r.market === f.market) &&
+    (!f.kind || r.kind === f.kind) &&
+    (f.minYield == null || (r.yield != null && r.yield >= f.minYield)) &&
+    (f.minAvg == null || i5 < 0 || (r.avgYield[i5] != null && r.avgYield[i5] >= f.minAvg)) &&
+    (f.minPaid == null || (r.paid != null && r.paid >= f.minPaid)));
+  if (state.tab === "upcoming") rows = rows.filter(r => r.next);
+  const col = cols.find(c => c.key === state.sort.key) || cols[4];
+  const dir = state.sort.dir;
+  return rows.sort((a, b) => {
+    const x = col.get(a), y = col.get(b);
+    if (x == null && y == null) return 0;
+    if (x == null) return 1; // 空白永遠排最後
+    if (y == null) return -1;
+    return (typeof x === "string" ? x.localeCompare(y, "zh-Hant") : x - y) * dir;
+  });
+}
+
+function render() {
+  const tbody = $("#tbody"), empty = $("#empty");
+  if (!state.view) {
+    state.page = 0;
+    $("#prev").disabled = $("#next").disabled = true;
+    tbody.innerHTML = "";
+    empty.hidden = false;
+    empty.textContent = isPages ? "尚未取得總表，請稍後重新整理。" : state.view === undefined ? "尚未取得總表，稍後會自動重試。" : state.status?.running
+      ? "第一次更新中，正在把資料抓進資料庫，大約需要一分鐘…"
+      : "資料庫還沒有資料，按右上角「立即更新」開始抓取。";
+    $("#countText").textContent = ""; $("#pageText").textContent = "";
+    return;
+  }
+  const cols = columns(), rows = filtered(cols);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE));
+  state.page = Math.min(state.page, pages - 1);
+  const slice = rows.slice(state.page * PAGE, (state.page + 1) * PAGE);
+  tbody.innerHTML = slice.map(r => `<tr tabindex="0" data-code="${esc(r.code)}">${
+    cols.map(c => `<td class="${c.l ? "l " : ""}${c.cls || ""}">${c.td(r)}</td>`).join("")}</tr>`).join("");
+  empty.hidden = rows.length > 0;
+  empty.textContent = "沒有符合條件的證券";
+  $("#countText").textContent = `共 ${rows.length.toLocaleString()} 檔`;
+  $("#pageText").textContent = `${state.page + 1} / ${pages}`;
+  $("#prev").disabled = state.page === 0;
+  $("#next").disabled = state.page >= pages - 1;
+}
+
+$("#prev").onclick = () => { state.page--; render(); $("#tableScroll").scrollTop = 0; };
+$("#next").onclick = () => { state.page++; render(); $("#tableScroll").scrollTop = 0; };
+
+$("#q").addEventListener("input", e => { state.f.q = e.target.value; state.page = 0; render(); });
+for (const [id, key] of [["minYield", "minYield"], ["minAvg", "minAvg"], ["minPaid", "minPaid"]]) {
+  $("#" + id).addEventListener("input", e => {
+    state.f[key] = e.target.value === "" ? null : +e.target.value; state.page = 0; render();
+  });
+}
+document.querySelectorAll("#filters .seg").forEach(seg => seg.addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  seg.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  state.f[seg.dataset.filter] = b.dataset.v; state.page = 0; render();
+}));
+document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("nav.tabs button").forEach(x => x.setAttribute("aria-selected", x === b));
+  state.tab = b.dataset.tab;
+  const isPlan = state.tab === "plan";
+  history.replaceState(null, "", location.pathname + (isPlan ? "#plan" : ""));
+  $("#listView").hidden = isPlan;
+  $("#planView").hidden = !isPlan;
+  if (isPlan) { if (!planData) schedulePlan(0); return; }
+  if (state.tab === "upcoming") state.sort = {key: "next", dir: 1};
+  state.page = 0; buildHead(); render();
+}));
+
+$("#tbody").addEventListener("click", e => { const tr = e.target.closest("tr"); if (tr) openDetail(tr.dataset.code); });
+$("#tbody").addEventListener("keydown", e => {
+  if (e.key === "Enter") { const tr = e.target.closest("tr"); if (tr) openDetail(tr.dataset.code); }
+});
+
+// ---------- 個股面板 ----------
+let lastFocus = null, detail = null, detailSeq = 0;
+async function openDetail(code) {
+  const seq = ++detailSeq;
+  lastFocus = document.activeElement;
+  if (location.hash !== "#" + code) history.replaceState(null, "", "#" + code);
+  $("#dTitle").textContent = code;
+  $("#dSub").textContent = "載入中…";
+  $("#dBody").innerHTML = "";
+  $("#drawer").classList.add("open"); $("#backdrop").classList.add("open");
+  $("#dClose").focus();
+  try {
+    const data = await getJSON("/api/stock?code=" + encodeURIComponent(code));
+    if (seq !== detailSeq) return;
+    detail = data;
+    renderDetail();
+  } catch (e) {
+    if (seq === detailSeq) $("#dSub").textContent = "載入失敗：" + e.message;
+  }
+}
+function closeDetail() {
+  detailSeq++;
+  $("#drawer").classList.remove("open"); $("#backdrop").classList.remove("open");
+  detail = null;
+  history.replaceState(null, "", location.pathname + (state.tab === "plan" ? "#plan" : ""));
+  if (lastFocus) lastFocus.focus();
+}
+$("#dClose").onclick = closeDetail;
+$("#backdrop").onclick = closeDetail;
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#drawer").classList.contains("open")) closeDetail(); });
+
+function renderDetail() {
+  const d = detail, r = d.row;
+  $("#dTitle").textContent = `${r.code} ${r.name}`;
+  $("#dSub").innerHTML = `${badges(r)} 資料日期 ${esc(r.date)}`;
+
+  const tiles = [
+    ["收盤價", price(r.close), ""],
+    ["殖利率", pct(r.yield), r.kind === "ETF" ? `近一年配息 ${money(r.div)} 元・${r.times || 0} 次` : (r.div ? `每股股利 ${money(r.div)} 元` : "")],
+    ...d.wins.map((n, j) => [`近${n}年平均殖利率`, pct(r.avgYield[j]), r.avgCash[j] == null ? "資料未齊" : `平均每年配 ${money(r.avgCash[j])} 元`]),
+    [`近${d.paidYears}年配息年數`, r.paid == null ? "—" : `${r.paid} 年`, ""],
+  ];
+  if (r.next) tiles.push(["下次除息", r.next.date, `${money(r.next.cash)} 元${r.next.estYield != null ? `・約 ${pct(r.next.estYield)}` : ""}`]);
+
+  const years = d.years.slice().reverse(); // 舊到新
+  const yearRows = d.years.map(y => `<tr><td class="l">${y.year}${y === d.years[0] ? "（今年）" : ""}</td>
+    <td>${y.covered ? money(y.cash) : "—"}</td><td>${y.covered ? pct(y.yield) : "—"}</td><td>${y.covered ? y.n : "—"}</td>
+    <td class="l muted">${!y.covered ? "資料未齊" : y.mixed ? "含股票股利價值" : ""}</td></tr>`).join("");
+  const mixOf = Object.fromEntries((d.dists || []).map(x => [x.date, x]));
+  const isETF = r.kind === "ETF";
+  const divRows = d.divs.map(x => {
+    const y = x.cash > 0 && x.preClose > 0 ? x.cash / x.preClose * 100 : null;
+    const stock = x.stock > 0 ? `配股每千股 ${+(x.stock * 1000).toFixed(2)} 股` : "";
+    const mix = isETF ? `<td class="l">${mixOf[x.date] ? mixText(mixOf[x.date].mix) || "未揭露" : "—"}</td>` : "";
+    return `<tr><td class="l">${x.date}</td><td>${x.cash > 0 ? money(x.cash) : "—"}</td><td>${x.preClose > 0 ? price(x.preClose) : "—"}</td>
+      <td>${pct(y)}</td>${mix}<td class="l muted">${[x.cash > 0 ? "" : "只有除權", stock, esc(x.source), x.mixed ? "含股票股利" : ""].filter(Boolean).join("・")}</td></tr>`;
+  }).join("");
+  const trend = d.trend.filter(p => p.yield != null);
+
+  $("#dBody").innerHTML = `
+    <div class="tiles">${tiles.map(t => tileHTML(t)).join("")}</div>
+    ${r.note ? `<div class="notice">${esc(r.note)}</div>` : ""}
+    <section class="card">
+      <h3>歷年現金配息</h3>
+      <div class="sub">依除息日所在年份加總，每股金額（元）。${d.years[0] ? `${d.years[0].year} 年只算到 ${esc(r.date)}。` : ""}</div>
+      <div class="chart" id="barChart"></div>
+      <details class="tableview"><summary>表格檢視</summary><div class="mini-scroll"><table class="mini">
+        <thead><tr><th class="l">年</th><th>現金配息（元）</th><th>殖利率</th><th>次數</th><th class="l">備註</th></tr></thead>
+        <tbody>${yearRows}</tbody></table></div></details>
+    </section>
+    <section class="card">
+      <h3>殖利率走勢</h3>
+      <div class="sub">每天更新時記下的殖利率，程式每天執行就會越累積越多。</div>
+      ${trend.length >= 2 ? `<div class="chart" id="lineChart"></div>` : `<div class="muted">目前只有 ${trend.length} 天的資料，累積兩天以上才會畫出走勢。</div>`}
+    </section>
+    <section class="card">
+      <h3>每次配息</h3>
+      <div class="sub">殖利率＝這次現金配息 ÷ 除息前收盤價。${isETF ? "配息來源是投信公告的預估組成（集保基金資訊觀測站）；收益平準金等於拿回本金。" : ""}</div>
+      ${d.divs.length ? `<div class="mini-scroll"><table class="mini">
+        <thead><tr><th class="l">除息日</th><th>現金（元）</th><th>除息前收盤</th><th>殖利率</th>${isETF ? `<th class="l">配息來源</th>` : ""}<th class="l">備註</th></tr></thead>
+        <tbody>${divRows}</tbody></table></div>` : `<div class="muted">資料庫裡沒有這檔的配息紀錄。</div>`}
+    </section>`;
+  drawBars($("#barChart"), years);
+  if (trend.length >= 2) drawLine($("#lineChart"), trend);
+}
+
+// ---------- 圖表（單一數列：不需要圖例；滑鼠移上去看數字） ----------
+const NS = "http://www.w3.org/2000/svg";
+function niceTicks(max, count = 4) {
+  if (!(max > 0)) return [0, 1];
+  const raw = max / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const ticks = [];
+  for (let v = 0; v <= max + step * 0.001; v += step) ticks.push(+v.toFixed(10));
+  if (ticks[ticks.length - 1] < max) ticks.push(+(ticks[ticks.length - 1] + step).toFixed(10));
+  return ticks;
+}
+// niceRange 給折線圖用：縱軸依資料範圍縮放（不必從 0 開始），刻度取整齊的數字。
+function niceRange(min, max, count = 4) {
+  if (max - min < 1e-9) { const pad = Math.abs(max) * 0.05 || 1; min -= pad; max += pad; }
+  const raw = (max - min) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step, ticks = [];
+  for (let v = lo; v <= hi + step * 0.001; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+// 橫向格線與左側刻度：第一條（最下面）用軸線的顏色
+const gridY = (ticks, yv, m, W, label) => ticks.map((t, i) =>
+  `<line x1="${m.l}" x2="${W - m.r}" y1="${yv(t)}" y2="${yv(t)}" stroke="var(${i === 0 ? "--axis" : "--grid"})" stroke-width="1"/>` +
+  `<text x="${m.l - 6}" y="${yv(t) + 4}" text-anchor="end">${label(t)}</text>`).join("");
+// 從基線長上去、上面兩個角是圓角的長條
+function barPath(cx, y0, h, bw) {
+  const x = cx - bw / 2, r = Math.min(4, h, bw / 2);
+  return `<path d="M${x},${y0} V${y0 - h + r} Q${x},${y0 - h} ${x + r},${y0 - h} H${x + bw - r} Q${x + bw},${y0 - h} ${x + bw},${y0 - h + r} V${y0} Z" fill="var(--series)"/>`;
+}
+function tickLabel(v) { return Math.abs(v) >= 10000 ? (v / 1000).toFixed(0) + "K" : (+v.toFixed(3)).toString(); }
+function tipAt(box, tip, html, x, y) {
+  tip.innerHTML = html; tip.style.opacity = 1;
+  const w = tip.offsetWidth, h = tip.offsetHeight, W = box.clientWidth;
+  tip.style.left = Math.min(Math.max(0, x - w / 2), W - w) + "px";
+  tip.style.top = Math.max(0, y - h - 10) + "px";
+}
+
+function drawBars(box, years) {
+  const W = box.clientWidth || 600, H = 220, m = {t: 16, r: 8, b: 26, l: 44};
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const ticks = niceTicks(Math.max(...years.map(y => y.covered ? y.cash : 0)));
+  const top = ticks[ticks.length - 1];
+  const band = iw / years.length, bw = Math.min(24, band * 0.6);
+  const yv = v => m.t + ih - v / top * ih;
+  let s = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="歷年現金配息長條圖">`;
+  s += gridY(ticks, yv, m, W, tickLabel);
+  years.forEach((y, i) => {
+    const cx = m.l + band * i + band / 2;
+    if (y.covered && y.cash > 0) {
+      s += barPath(cx, m.t + ih, Math.max(1, y.cash / top * ih), bw);
+    } else if (!y.covered) {
+      s += `<text x="${cx}" y="${m.t + ih - 6}" text-anchor="middle">未齊</text>`;
+    }
+    const label = band < 34 ? "'" + String(y.year).slice(2) : y.year;
+    s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${label}${y.mixed ? "*" : ""}</text>`;
+    s += `<rect class="hit" data-i="${i}" x="${m.l + band * i}" y="${m.t}" width="${band}" height="${ih}" fill="transparent"/>`;
+  });
+  s += `</svg><div class="tip"></div>`;
+  box.innerHTML = s;
+  const tip = $(".tip", box);
+  box.querySelectorAll(".hit").forEach(el => {
+    const y = years[+el.dataset.i];
+    const show = () => {
+      const html = `<b>${y.year} 年</b><br>` + (y.covered
+        ? `現金配息 ${money(y.cash)} 元・${y.n} 次<br>殖利率 ${pct(y.yield)}${y.mixed ? "<br>金額含股票股利價值" : ""}`
+        : "資料未齊");
+      tipAt(box, tip, html, m.l + band * (+el.dataset.i) + band / 2, y.covered && y.cash > 0 ? yv(y.cash) : m.t + ih);
+    };
+    el.addEventListener("mouseenter", show);
+    el.addEventListener("mouseleave", () => tip.style.opacity = 0);
+  });
+}
+
+function drawLine(box, pts) {
+  const W = box.clientWidth || 600, H = 200, m = {t: 14, r: 12, b: 26, l: 44};
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const ts = pts.map(p => Date.parse(p.date)), t0 = ts[0], t1 = ts[ts.length - 1];
+  const vals = pts.map(p => p.yield);
+  const ticks = niceRange(Math.min(...vals), Math.max(...vals));
+  const lo = ticks[0], hi = ticks[ticks.length - 1];
+  const xv = t => m.l + (t1 === t0 ? iw / 2 : (t - t0) / (t1 - t0) * iw);
+  const yv = v => m.t + ih - (v - lo) / (hi - lo) * ih;
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${xv(ts[i]).toFixed(1)},${yv(p.yield).toFixed(1)}`).join(" ");
+  let s = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="殖利率走勢圖">`;
+  s += gridY(ticks, yv, m, W, t => tickLabel(t) + "%");
+  const xl = [0, Math.floor((pts.length - 1) / 2), pts.length - 1].filter((v, i, a) => a.indexOf(v) === i);
+  for (const i of xl) s += `<text x="${xv(ts[i])}" y="${H - 8}" text-anchor="${i === 0 ? "start" : i === pts.length - 1 ? "end" : "middle"}">${pts[i].date.slice(5)}</text>`;
+  s += `<path d="${line}" fill="none" stroke="var(--series)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  s += `<line class="cross" y1="${m.t}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1" opacity="0"/>`;
+  s += `<circle class="dot" r="4" fill="var(--series)" stroke="var(--surface)" stroke-width="2" opacity="0"/>`;
+  s += `<rect class="hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
+  s += `</svg><div class="tip"></div>`;
+  box.innerHTML = s;
+  const svg = $("svg", box), tip = $(".tip", box), cross = $(".cross", box), dot = $(".dot", box);
+  $(".hit", box).addEventListener("mousemove", e => {
+    const rect = svg.getBoundingClientRect(), x = (e.clientX - rect.left) * (W / rect.width);
+    let i = 0;
+    for (let k = 1; k < pts.length; k++) if (Math.abs(xv(ts[k]) - x) < Math.abs(xv(ts[i]) - x)) i = k;
+    const px = xv(ts[i]), py = yv(pts[i].yield);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.setAttribute("opacity", 1);
+    dot.setAttribute("cx", px); dot.setAttribute("cy", py); dot.setAttribute("opacity", 1);
+    const k = rect.width / W;
+    tipAt(box, tip, `<b>${pts[i].date}</b><br>殖利率 ${pct(pts[i].yield)}<br>收盤價 ${price(pts[i].close)}`, px * k, py * k);
+  });
+  $(".hit", box).addEventListener("mouseleave", () => {
+    tip.style.opacity = 0; cross.setAttribute("opacity", 0); dot.setAttribute("opacity", 0);
+  });
+}
+
+// ---------- 存股規劃 ----------
+const planKey = isPages ? "twyield.plan:" + new URL(".", location.href).pathname : "twyield.plan";
+const plan = {monthly: 30000, mode: "avg", years: "5", kind: "", k: 5, nhi: "deduct", keepLoss: false, keepUneven: false,
+  countEq: false, exclude: [], required: {}};
+try {
+  const saved = JSON.parse(localStorage.getItem(planKey)) || {};
+  if (saved.monthly === "" || Number.isFinite(saved.monthly)) plan.monthly = saved.monthly;
+  if (Number.isInteger(saved.k) && saved.k >= 1 && saved.k <= 30) plan.k = saved.k;
+  if (Array.isArray(saved.exclude)) plan.exclude = saved.exclude.filter(code => typeof code === "string");
+  for (const [code, shares] of Object.entries(saved.required || {})) {
+    if (/^[A-Z0-9]+$/.test(code) && Number.isSafeInteger(shares) && shares > 0) plan.required[code] = shares;
+  }
+  plan.exclude = plan.exclude.filter(code => !plan.required[code]);
+  for (const key of ["keepLoss", "keepUneven", "countEq"]) {
+    if (typeof saved[key] === "boolean") plan[key] = saved[key];
+  }
+  for (const seg of document.querySelectorAll("#planView .seg")) {
+    const key = seg.dataset.p;
+    const value = String(saved[key]);
+    if ([...seg.querySelectorAll("button")].some(b => b.dataset.v === value)) plan[key] = value;
+  }
+} catch {
+  // 瀏覽器禁止儲存或舊設定損壞時，仍可使用預設值。
+}
+let planData = null, planTimer = null, planSeq = 0, candShown = 30;
+
+const int = v => Math.round(v).toLocaleString("zh-TW");
+const wan = v => (v / 10000).toLocaleString("zh-TW", {maximumFractionDigits: v >= 1e6 ? 0 : 1}) + " 萬";
+const lots = s => { const a = Math.floor(s / 1000), b = s % 1000; return a ? (b ? `${a} 張 ${b} 股` : `${a} 張`) : `${b} 股`; };
+const signed = v => v == null ? "—" : (v > 0 ? "+" : "") + v.toFixed(0) + "%";
+const monthsText = ms => ms && ms.length === 12 ? "每月" : (ms || []).join("、") + " 月";
+
+const validFloors = () => Object.values(plan.required).every(n => Number.isSafeInteger(n) && n > 0);
+function savePlan() {
+  if (!validFloors()) return;
+  try {
+    localStorage.setItem(planKey, JSON.stringify(plan));
+  } catch {
+    // 儲存空間不足或停用時，設定只保留在本頁。
+  }
+}
+function syncPlanForm() {
+  $("#pMonthly").value = plan.monthly;
+  $("#pK").value = plan.k;
+  $("#pKeepLoss").checked = plan.keepLoss;
+  $("#pKeepUneven").checked = plan.keepUneven;
+  $("#pCountEq").checked = plan.countEq;
+  document.querySelectorAll("#planView .seg").forEach(seg => seg.querySelectorAll("button").forEach(b =>
+    b.setAttribute("aria-pressed", String(b.dataset.v === String(plan[seg.dataset.p])))));
+}
+function setPlan(changes) {
+  if (planData && Object.keys(changes).every(k => changes[k] === plan[k])) return;
+  Object.assign(plan, changes);
+  savePlan();
+  syncPlanForm();
+  schedulePlan(0);
+}
+function schedulePlan(delay) {
+  const seq = ++planSeq;
+  clearTimeout(planTimer);
+  planTimer = setTimeout(() => runPlan(seq), delay);
+}
+
+// 從完整總表搜尋，讓未進入自動配置名單的標的也可以指定。
+const pickKey = s => s.trim().toUpperCase().replaceAll("臺", "台");
+function pickMatches(query) {
+  const q = pickKey(query);
+  if (!q) return [];
+  return (state.view?.rows || []).filter(r => r.code.includes(q) || pickKey(r.name).includes(q) || pickKey(r.code + " " + r.name) === q);
+}
+function renderPicks() {
+  const rows = state.view?.rows || [];
+  $("#pickList").innerHTML = Object.entries(plan.required).map(([code, shares]) => {
+    const stock = rows.find(r => r.code === code);
+    return `<div class="pick"><b>${esc(code)} ${esc(stock?.name)}</b>
+      <label>至少 <input type="number" data-floor="${esc(code)}" aria-label="${esc(code)} 最低股數" min="1" step="1" inputmode="numeric" value="${shares}" required> 股</label>
+      <button type="button" class="link-btn" data-unpin="${esc(code)}" aria-label="解除 ${esc(code)} 必選">解除</button></div>`;
+  }).join("");
+}
+function pinStock(code, shares) {
+  if (Object.hasOwn(plan.required, code)) {
+    $("#pickError").textContent = code + " 已在必選清單，可直接修改最低股數。";
+    return;
+  }
+  setPlan({required: {...plan.required, [code]: shares}, exclude: plan.exclude.filter(c => c !== code)});
+  $("#pickForm").reset();
+  $("#pickError").textContent = "";
+  $("#pickOptions").innerHTML = "";
+  renderPicks();
+}
+function unpinStock(code) {
+  const required = {...plan.required};
+  delete required[code];
+  setPlan({required});
+  $("#pickError").textContent = "";
+  renderPicks();
+}
+$("#pickSearch").addEventListener("input", e => {
+  $("#pickError").textContent = "";
+  $("#pickOptions").innerHTML = pickMatches(e.target.value).slice(0, 20)
+    .map(r => `<option value="${esc(r.code)} ${esc(r.name)}"></option>`).join("");
+});
+$("#pickForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const q = pickKey($("#pickSearch").value), matches = pickMatches(q);
+  const exact = matches.filter(r => r.code === q || pickKey(r.name) === q || pickKey(r.code + " " + r.name) === q);
+  const results = exact.length ? exact : matches;
+  if (results.length !== 1) {
+    $("#pickError").textContent = results.length ? "有多個符合的標的，請選擇清單中的一檔。" : "查無此標的，請確認代號或名稱。";
+    return;
+  }
+  const shares = $("#pickShares").valueAsNumber;
+  if (!Number.isSafeInteger(shares) || shares < 1) {
+    $("#pickError").textContent = "最低股數須為正整數。";
+    return;
+  }
+  pinStock(results[0].code, shares);
+});
+$("#pickList").addEventListener("click", e => {
+  const remove = e.target.closest("[data-unpin]");
+  if (remove) unpinStock(remove.dataset.unpin);
+});
+$("#pickList").addEventListener("input", e => {
+  const code = e.target.dataset.floor;
+  if (!code) return;
+  plan.required[code] = e.target.valueAsNumber;
+  savePlan();
+  schedulePlan(200);
+});
+
+for (const [id, key] of [["#pMonthly", "monthly"], ["#pK", "k"]]) {
+  $(id).addEventListener("input", e => {
+    plan[key] = e.target.value === "" ? "" : e.target.valueAsNumber;
+    savePlan();
+    schedulePlan(200);
+  });
+}
+$("#pKeepLoss").addEventListener("change", e => setPlan({keepLoss: e.target.checked}));
+$("#pKeepUneven").addEventListener("change", e => setPlan({keepUneven: e.target.checked}));
+$("#pCountEq").addEventListener("change", e => setPlan({countEq: e.target.checked}));
+document.querySelectorAll("#planView .seg").forEach(seg => seg.addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (b) setPlan({[seg.dataset.p]: b.dataset.v});
+}));
+
+async function runPlan(seq) {
+  const out = $("#planOut");
+  const validK = Number.isInteger(plan.k) && plan.k >= 1 && plan.k <= 30;
+  if (!(plan.monthly >= 1 && plan.monthly <= 1e8) || !validK || !validFloors()) {
+    planData = null;
+    out.classList.remove("busy");
+    const message = !validFloors() ? "必選股的最低股數須為正整數" : validK ? "請輸入 1 到 1 億元的月領目標" : "分散檔數限 1 到 30 的整數";
+    out.innerHTML = `<div class="empty">${message}</div>`;
+    return;
+  }
+  const q = new URLSearchParams({monthly: plan.monthly, mode: plan.mode, years: plan.years, kind: plan.kind,
+    k: plan.k, nhi: plan.nhi, exclude: plan.exclude.join(",")});
+  const required = Object.entries(plan.required).map(([code, shares]) => code + ":" + shares);
+  if (required.length) q.set("required", required.join(","));
+  if (plan.keepLoss) q.set("keepLoss", "1");
+  if (plan.keepUneven) q.set("keepUneven", "1");
+  if (plan.countEq) q.set("countEq", "1");
+  if (isPages && !planData) out.innerHTML = '<div class="empty" role="status">正在載入試算資料，將在這台裝置上計算…</div>';
+  out.classList.add("busy");
+  try {
+    const d = await getJSON("/api/plan?" + q);
+    if (seq !== planSeq) return;
+    planData = d;
+    renderPlan();
+  } catch (e) {
+    if (seq !== planSeq) return;
+    planData = null;
+    out.innerHTML = `<div class="notice">算不出來：${esc(e.message)}</div>`;
+  } finally {
+    if (seq === planSeq) out.classList.remove("busy");
+  }
+}
+
+// 配息來源：ETF 顯示近一年的組成；股票的現金股利都是股利所得
+function sourceText(c) {
+  if (c.kind !== "ETF") return `<span class="muted">股利</span>`;
+  const t = mixText(c.mix);
+  return (t || `<span class="muted">未揭露</span>`) + (c.overseas ? `<span class="muted">・海外所得</span>` : "");
+}
+
+function excludeCode(code) { if (!Object.hasOwn(plan.required, code) && !plan.exclude.includes(code)) setPlan({exclude: [...plan.exclude, code]}); }
+function includeCode(code) { setPlan({exclude: plan.exclude.filter(c => c !== code)}); }
+
+function pickActions(code, action) {
+  if (Object.hasOwn(plan.required, code)) return `<button type="button" class="link-btn" data-unpin="${esc(code)}">解除必選</button>`;
+  return `<button type="button" class="link-btn" data-pin="${esc(code)}" title="至少 1 股，可在必選持股調整">設為必選</button>
+    <button type="button" class="link-btn" data-ex="${esc(code)}">${action}</button>`;
+}
+function allocationSummary(d) {
+  const picks = d.holdings.filter(h => d.required?.[h.code]);
+  if (!picks.length) return "";
+  const cost = picks.reduce((total, h) => total + h.cost, 0);
+  const weight = Math.min(100, cost / d.capital * 100);
+  const diff = Math.round(d.capital) - Math.round(d.autoCapital);
+  const delta = diff === 0 ? "本金相同" : `${diff > 0 ? "多" : "少"} ${int(Math.abs(diff))} 元`;
+  return `<section class="card"><div class="split-label">
+    <b>必選 ${picks.length} 檔・${int(cost)} 元（${weight < 0.01 ? "&lt;0.01%" : pct(weight)}）</b>
+    <span>自動搭配 ${d.holdings.length - picks.length} 檔・${int(d.capital - cost)} 元</span></div>
+    <div class="split-track" aria-hidden="true"><div style="width:${weight}%"></div></div>
+    <span class="count">${d.autoCapital > 0 ? `相同條件下，全自動配置需 ${int(d.autoCapital)} 元。加入必選後${delta}。` : "無可比較的全自動配置。"}
+    必選股的金額及配息已計入組合。</span></section>`;
+}
+
+function renderPlan() {
+  const d = planData, out = $("#planOut");
+  const holdings = d.holdings || [], cands = d.candidates || [], excluded = d.excluded || [], reasons = d.reasons || [];
+  const chosen = new Set(holdings.map(h => h.code));
+  const parts = [];
+  if (d.warn) parts.push(`<div class="notice">${esc(d.warn)}</div>`);
+  const det = state.status && state.status.details;
+  if (isPages && d.pendingDetail) {
+    parts.push(`<div class="notice">尚有 ${int(d.pendingDetail)} 檔的配股與配息明細待確認，這次試算先略過。</div>`);
+  } else if (d.pendingDetail && det && det.done + det.failed < det.total) {
+    parts.push(`<div class="notice">有 ${d.pendingDetail} 檔「配股又配息」的上市公司還沒列入，例如玉山金、合庫金、第一金。
+      證交所的歷年資料把它們的現金和股票股利合成一個數字，程式正在背景向證交所逐筆查明細（<span id="detProg">${det.done} / ${det.total}</span> 筆，
+      每 20 秒一筆），查完會自動列入。程式開著就會繼續查。</div>`);
+  }
+
+  if (holdings.length) {
+    const mode = d.everyMonth ? "每個月都入帳" : "平均每月";
+    const nhiHint = d.nhi === "avoid" ? "每一筆都壓在 2 萬以下，不會被扣"
+      : d.premium > 0 ? `已扣補充保費約 ${int(d.premium)} 元` : "每一筆都不到 2 萬，不會被扣補充保費";
+    parts.push(`<div class="tiles">
+      ${tileHTML(["預估所需本金", int(d.capital) + " 元", "約 " + wan(d.capital)], "hero")}
+      ${tileHTML(["預估每年實領", int(d.net) + " 元", `${mode} ${int(d.net / 12)} 元・${nhiHint}`])}
+      ${tileHTML(["組合保守殖利率", pct(d.yield), `每 100 萬一年約領 ${int(d.yield * 10000)} 元（扣保費前）`])}
+      ${tileHTML(["買幾檔", holdings.length + " 檔", `單檔最高占 ${pct(holdings[0].weight)}`])}
+    </div>`);
+    parts.push(allocationSummary(d));
+    if ((d.compare || []).length > 1) {
+      parts.push(`<div class="compare">不同分散檔數的預估本金 ${d.compare.map(c =>
+        `<button type="button" data-k="${c.spread}" aria-pressed="${c.spread === d.spread}">至少 ${c.spread} 檔 ${wan(c.capital)}</button>`).join("")}</div>`);
+    }
+    parts.push(`<section class="card"><h3>要買的標的</h3>
+      <div class="sub">買進股數包含零股。為符合單檔占比上限，可能額外買進少量股數。點選個股可查看歷年配息。</div>
+      <div class="table-scroll"><table class="data">
+        <thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">類型</th><th>股價</th><th>買進</th><th>金額</th><th>占比</th>
+          <th title="最近一年配息÷現價，和近 N 年殖利率中位數，取比較低的">保守殖利率</th><th>預估年領</th>
+          <th title="單次給付的股利所得、利息所得達 2 萬元扣 2.11%">補充保費</th>
+          <th title="預估單次最多入帳多少；括號裡是其中要算補充保費的部分，不到 2 萬不扣">單次最多</th>
+          <th class="l">入帳月份</th><th title="從 N 年前買進抱到現在，股價漲跌加上領到的股息">含息報酬</th><th class="l">配息來源（近一年）</th><th></th></tr></thead>
+        <tbody>${holdings.map(h => `<tr tabindex="0" data-code="${esc(h.code)}">
+          <td class="l">${esc(h.code)}${d.required?.[h.code] ? ' <span class="badge etf">必選</span>' : ""}</td>${nameCell(h)}
+          <td class="l">${badges(h)}</td>
+          <td>${price(h.price)}</td><td>${lots(h.shares)}</td><td>${int(h.cost)}</td><td>${h.weight < 0.01 ? "&lt;0.01%" : pct(h.weight)}</td>
+          <td>${pct(h.est)}</td><td>${int(h.annual)}</td><td>${h.premium > 0 ? int(h.premium) : "—"}</td>
+          <td>${int(h.maxPay)}${h.maxSubj < h.maxPay - 0.5 ? `<span class="muted">（${int(h.maxSubj)}）</span>` : ""}</td>
+          <td class="l">${monthsText(h.months)}</td><td>${signed(h.totalRet)}</td><td class="l">${sourceText(h)}</td>
+          <td class="act">${pickActions(h.code, "換掉")}</td></tr>`).join("")}
+          <tr><td class="l" colspan="5"><b>合計</b></td><td><b>${int(d.capital)}</b></td><td>100%</td><td>${pct(d.yield)}</td><td><b>${int(d.annual)}</b></td>
+            <td>${d.premium > 0 ? int(d.premium) : "—"}</td><td colspan="5"></td></tr>
+        </tbody></table></div></section>`);
+    parts.push(`<section class="card"><h3>每個月預估入帳</h3>
+      <div class="sub">${d.everyMonth ? "每個月都達到目標。" : "全年合計達標，各月份會有多有少；想要每個月都有，改選「每個月都要入帳」。"}
+        入帳月份用除息月份的下一個月估算，金額已扣掉補充保費。</div>
+      <div class="chart" id="monthChart"></div></section>`);
+  }
+
+  if (excluded.length) {
+    parts.push(`<div class="chips">已排除：${excluded.map(c =>
+      `<span class="chip">${esc(c.code)} ${esc(c.name)}<button type="button" data-in="${esc(c.code)}" aria-label="加回 ${esc(c.code)}">×</button></span>`).join("")}</div>`);
+  }
+
+  const list = cands.slice(0, candShown);
+  parts.push(`<section class="card"><h3>符合條件的標的（${cands.length} 檔）</h3>
+    <div class="sub">${d.fromYear}–${d.toYear} 年每一年都有配現金、最近一年還有配${d.keepUneven ? "" : "、最差一年至少有中位數的一半"}${d.keepLoss ? "" : "、含息報酬不是負的"}，依保守殖利率排序。
+      配置時從其中 ${d.pool} 檔裡挑，包含必選股、殖利率較高的標的及按月入帳所需的標的。</div>
+    ${cands.length ? `<div class="table-scroll"><table class="data">
+      <thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">類型</th><th>股價</th><th>保守殖利率</th><th>最近一年</th>
+        <th>近${d.years}年中位數</th><th>最低一年</th><th>含息報酬</th><th>連續配息</th><th class="l">入帳月份</th><th class="l">配息來源（近一年）</th><th></th></tr></thead>
+      <tbody>${list.map(c => `<tr tabindex="0" data-code="${esc(c.code)}">
+        <td class="l">${esc(c.code)}${chosen.has(c.code) ? ` <span class="badge etf">已選</span>` : ""}</td>${nameCell(c)}
+        <td class="l">${badges(c)}</td>
+        <td>${price(c.price)}</td><td><b>${pct(c.est)}</b></td><td>${pct(c.curYield)}</td><td>${pct(c.medYield)}</td><td>${pct(c.minYield)}</td>
+        <td>${signed(c.totalRet)}</td><td>${c.streak}${c.streakAll ? "+" : ""} 年</td><td class="l">${monthsText(c.months)}</td><td class="l">${sourceText(c)}</td>
+        <td class="act">${pickActions(c.code, "排除")}</td></tr>`).join("")}</tbody></table></div>
+      ${cands.length > candShown ? `<button type="button" class="btn" id="moreCands" style="margin-top:10px">再顯示 30 檔</button>` : ""}` : ""}
+    </section>`);
+
+  if (reasons.length) {
+    parts.push(`<div class="reasons">${d.kind || "股票和 ETF"}共 ${int(d.total)} 檔，不符合的：${reasons.map(r => `${esc(r.reason)} ${int(r.n)} 檔`).join("；")}。</div>`);
+  }
+  parts.push(`<details class="method card"><summary>怎麼算的、有哪些沒算進去</summary><ul>
+    <li>必選股也要符合篩選條件。最低股數是下限，試算可能分配更多。若有一檔無法納入，會說明原因並暫停顯示組合。解除必選後，該檔仍可能由系統選入。</li>
+    <li>只留配息穩定的：最近 ${d.years} 個完整年度（${d.fromYear}–${d.toYear}）每一年都有配現金，而且最近一年還有在配。</li>
+    <li>每一檔的「保守殖利率」取兩個數字裡比較低的：最近一年配息 ÷ 現在股價，以及近 ${d.years} 年每年殖利率的中位數。</li>
+    <li>用中位數不用平均數，是為了不被某一年賣地、賣廠發的特別股利拉高。例如五年殖利率是 2%、2%、2%、2%、30%，平均是 7.6%，中位數是 2%。</li>
+    <li>配息忽高忽低：最差那一年的殖利率連中位數的一半都不到，例如前幾年只配 1%、最近幾年突然配到 8%，預設不列入，因為以後很可能又掉回去。</li>
+    <li>「賺股息、賠價差」：從 ${d.fromYear} 年第一次除息前買進、抱到現在，股價跌掉的比領到的股息還多。預設不列入。</li>
+    <li>每檔最多占實際投入本金的 1/${d.spread}。試算會將股數進位，再調整持股並檢查占比與實領金額。選「每個月都要入帳」時，入帳最少的月份也要達標。</li>
+    <li>收益平準金：ETF 在大家申購時先從申購款留下來、之後拿來配息的錢，配出來等於拿回自己的本金（基金淨值會跟著減少）。${d.countEq ? "目前設定把它也算成收入。" : "預設把這部分從每一年的殖利率扣掉，不算收入（中位數、最低一年也是扣完的）。"}
+      配息來源用投信公告的預估組成（集保基金資訊觀測站），大約 2023 年以後才有，更早的年度沒辦法扣。</li>
+    <li>配息來源大多是「資本利得」的 ETF（賣股票賺的價差），行情不好時配息可能縮水；「股利」「利息」比較穩定。</li>
+    <li>二代健保補充保費：單次給付的股利所得或利息所得達 2 萬元，扣 2.11%。股票的現金股利全部算（配股以面額每股 10 元算）；
+      ETF 只算股利所得和國內的利息所得，收益平準金、資本利得不算，只配海外所得的 ETF（多數海外債券 ETF）不扣。
+      ${d.nhi === "avoid" ? "目前設定限制每一檔的股數，讓每一筆要算的金額都不到 2 萬元（以最近一年的實際配息估算），所以會多分散一些。"
+        : "目前設定先假設每一筆都會被扣，用扣完的金額配置；實際上不到 2 萬的不會扣，領到的會比目標多一點。"}
+      衛福部曾提出改成一年累計超過 2 萬就扣，行政院已指示暫緩；如果將來改制，「每筆壓在 2 萬以下」就沒有用了。</li>
+    <li>沒算進去的：買賣手續費、股利所得稅、未來股價漲跌和配息變化。含息報酬沒有把股息再投入。</li>
+    <li>這是用過去的配息紀錄推估，不保證未來，也不是投資建議。買之前請再看一下各檔的配息政策和配息來源。</li>
+  </ul></details>`);
+
+  out.innerHTML = parts.join("");
+  if (holdings.length) drawMonths($("#monthChart"), d);
+}
+
+$("#planOut").addEventListener("click", e => {
+  const pin = e.target.closest("[data-pin]"), unpin = e.target.closest("[data-unpin]");
+  if (pin) return pinStock(pin.dataset.pin, 1);
+  if (unpin) return unpinStock(unpin.dataset.unpin);
+  const ex = e.target.closest("[data-ex]"), inc = e.target.closest("[data-in]"), k = e.target.closest("[data-k]");
+  if (ex) return excludeCode(ex.dataset.ex);
+  if (inc) return includeCode(inc.dataset.in);
+  if (k) return setPlan({k: +k.dataset.k});
+  if (e.target.id === "moreCands") { candShown += 30; return renderPlan(); }
+  const tr = e.target.closest("tr[data-code]");
+  if (tr) openDetail(tr.dataset.code);
+});
+$("#planOut").addEventListener("keydown", e => {
+  if (e.key !== "Enter" || e.target.closest("button")) return;
+  const tr = e.target.closest("tr[data-code]");
+  if (tr) openDetail(tr.dataset.code);
+});
+
+function wanLabel(v) { return v >= 10000 ? (+(v / 10000).toFixed(1)) + "萬" : tickLabel(v); }
+
+// 12 個月的預估入帳長條圖，加一條目標線。單一數列，不需要圖例；滑鼠移上去看是哪幾檔配的。
+function drawMonths(box, d) {
+  const W = box.clientWidth || 600, H = 230, m = {t: 20, r: 8, b: 26, l: 48};
+  const iw = W - m.l - m.r, ih = H - m.t - m.b, vals = d.byMonth;
+  const ticks = niceTicks(Math.max(d.monthly, ...vals));
+  const top = ticks[ticks.length - 1], band = iw / 12, bw = Math.min(24, band * 0.6);
+  const yv = v => m.t + ih - v / top * ih;
+  let s = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="每個月預估入帳長條圖">`;
+  s += gridY(ticks, yv, m, W, wanLabel);
+  vals.forEach((v, i) => {
+    const cx = m.l + band * i + band / 2;
+    if (v > 0) s += barPath(cx, m.t + ih, Math.max(1, v / top * ih), bw);
+    s += `<text x="${cx}" y="${H - 8}" text-anchor="middle">${i + 1}月</text>`;
+    s += `<rect class="hit" data-i="${i}" x="${m.l + band * i}" y="${m.t}" width="${band}" height="${ih}" fill="transparent"/>`;
+  });
+  const ty = yv(d.monthly);
+  s += `<line x1="${m.l}" x2="${W - m.r}" y1="${ty}" y2="${ty}" stroke="var(--text-2)" stroke-width="1" stroke-dasharray="4 3"/>`;
+  s += `<text x="${W - m.r}" y="${ty - 5}" text-anchor="end" style="fill: var(--text)">目標 ${int(d.monthly)}</text>`;
+  s += `</svg><div class="tip"></div>`;
+  box.innerHTML = s;
+  const tip = $(".tip", box);
+  box.querySelectorAll(".hit").forEach(el => {
+    const i = +el.dataset.i;
+    el.addEventListener("mouseenter", () => {
+      const by = (d.holdings || []).map(h => ({h, v: (h.annual - h.premium) * h.share[i]})).filter(x => x.v > 0.5).sort((a, b) => b.v - a.v);
+      const html = `<b>${i + 1} 月預估入帳 ${int(vals[i])} 元</b>` +
+        (by.length ? "<br>" + by.map(x => `${esc(x.h.code)} ${esc(x.h.name)}　${int(x.v)} 元`).join("<br>") : "<br>這個月沒有配息入帳");
+      tipAt(box, tip, html, m.l + band * i + band / 2, vals[i] > 0 ? yv(Math.max(vals[i], d.monthly)) : ty);
+    });
+    el.addEventListener("mouseleave", () => tip.style.opacity = 0);
+  });
+}
+
+let resizeTimer;
+window.addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (detail) renderDetail();
+    if (planData && !$("#planView").hidden && planData.holdings) drawMonths($("#monthChart"), planData);
+  }, 150);
+});
+
+// ---------- 開始 ----------
+(async () => {
+  if (isPages) {
+    $("#updateBtn").textContent = "重新整理";
+    $("#subtitle").textContent = "上市、上櫃股票與 ETF";
+    for (const a of document.querySelectorAll("a[download]")) {
+      const kind = a.getAttribute("href").split("/").pop();
+      a.href = "./data/" + kind + ".csv";
+    }
+  }
+  syncPlanForm();
+  await loadStatus();
+  // 網址後面加 #plan 直接打開存股規劃，加 #0056 直接打開那一檔
+  const code = decodeURIComponent(location.hash.slice(1));
+  if (code === "plan") $('nav.tabs button[data-tab="plan"]').click();
+  else if (code && state.view) openDetail(code);
+})();
+</script>
+</body>
+</html>

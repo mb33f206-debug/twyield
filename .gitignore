@@ -1,0 +1,10 @@
+/bin/
+*.exe
+*.db
+*.db-*
+*.db.update.lock
+*.log
+*.csv
+*.wasm
+.env
+.env.*

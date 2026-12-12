@@ -1,0 +1,121 @@
+name: GitHub Pages
+
+on:
+  schedule:
+    # 台灣時間週五 18:30，隔週只判斷日期。
+    - cron: '30 10 * * 5'
+  workflow_dispatch:
+    inputs:
+      refresh:
+        description: 向交易所更新行情（未勾選時僅重新建置）
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: twyield-pages
+  cancel-in-progress: false
+
+jobs:
+  calendar:
+    runs-on: ubuntu-latest
+    outputs:
+      due: ${{ steps.date.outputs.due }}
+    steps:
+      - id: date
+        run: |
+          # 以 2026-12-11 週五為基準。即使跨年或排程延遲幾小時也維持相隔兩週。
+          weeks=$(( ( $(date -u +%s) - $(date -u -d 2026-12-11 +%s) ) / 604800 ))
+          echo "due=$(( weeks % 2 == 0 ))" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: calendar
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || needs.calendar.outputs.due == '1')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: 驗證程式
+        run: |
+          go test ./...
+          go vet ./...
+          mkdir -p bin
+          go build -o bin/twyield .
+      - name: 沿用上次的公開行情
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 兩次更新相隔 14 日，用有保留期限的工作產物保存歷年資料。
+          runs=$(gh run list --workflow pages.yml --branch main --limit 30 --json databaseId --jq '.[].databaseId')
+          previous=""
+          for id in $runs; do
+            match=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?name=market-history" \
+              --jq '.artifacts[] | select(.name == "market-history" and .expired == false and .workflow_run.head_repository_id == .workflow_run.repository_id) | .id')
+            if [[ -n "$match" ]]; then
+              previous="$id"
+              break
+            fi
+          done
+          if [[ -n "$previous" ]]; then
+            gh run download "$previous" --name market-history --dir bin/previous
+            bin/twyield seed -db bin/market.db -from bin/previous/market.json.gz
+          elif [[ -f market.json.gz ]]; then
+            bin/twyield seed -db bin/market.db -from market.json.gz
+          else
+            echo "::error::缺少初始行情 market.json.gz，請從本機匯出後再發佈。"
+            exit 1
+          fi
+      - name: 更新行情與補抓權息明細
+        if: github.event_name == 'schedule' || inputs.refresh
+        run: bin/twyield update -db bin/market.db -twse 4 -details 12
+      - name: 編譯網站與檢查試算
+        run: node scripts/build-pages.mjs bin/market.db bin/pages bin/market.json.gz
+      - name: 確認兩市場的資料日期沒有倒退
+        env:
+          SITE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          const current = JSON.parse(readFileSync('bin/pages/data/view.json'));
+          const last = await fetch(new URL('data/view.json', process.env.SITE), {cache:'no-store'});
+          if (last.status !== 404) {
+            if (!last.ok) throw Error('無法核對已上線的行情日期');
+            for (const [market, day] of Object.entries((await last.json()).dates)) {
+              if (!current.dates[market] || current.dates[market] < day) throw Error(market + '的行情日期倒退，保留原網站');
+            }
+          }
+          JS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: market-history
+          path: bin/market.json.gz
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: bin/pages
+
+  deploy:
+    needs: build
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4
