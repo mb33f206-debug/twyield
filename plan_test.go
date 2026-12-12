@@ -489,3 +489,121 @@ func TestAnnounceStock(t *testing.T) {
 		t.Fatalf("got %v", s)
 	}
 }
+
+func TestPlanRecentYearWindow(t *testing.T) {
+	o, err := planOpts(url.Values{"monthly": {"1"}, "years": {"1"}, "k": {"2"}, "required": {"B:10"}}, 1)
+	if err != nil || o.Years != 1 {
+		t.Fatalf("僅有一年資料時應能選近一年：%v", err)
+	}
+	div := func(date string, cash float64) Div {
+		return Div{Date: date, date: mustDay(date), Cash: cash, PreClose: 180}
+	}
+	// A 的資料日較早，跨過閏日仍要計入去年 6/29、本月兩筆，合計 40 元。
+	v := &View{end: mustDay("2024-07-02"), Rows: []ViewRow{
+		{Code: "A", Date: "2024-06-28", Close: ptr(100), Next: &Next{Date: "2024-07-05", Cash: 60},
+			divs: []Div{div("2023-06-28", 5), div("2023-06-29", 3), div("2024-06-11", 14), div("2024-06-28", 23), div("2024-07-01", 9)}},
+		{Code: "B", Date: "2024-07-02", Close: ptr(100), divs: []Div{div("2024-01-02", 2)}},
+	}}
+	p := buildPlan(v, o)
+	// B 去年沒配息，仍須買滿 10 股。分散兩檔時 A 也需買 10 股。
+	if p.Warn != "" || len(p.Holdings) != 2 || !near(p.Capital, 2000) {
+		t.Fatalf("必選股或分散配置錯誤：%s，持股 %v", p.Warn, p.Holdings)
+	}
+	if !near(p.ByMonth[6], 400) || !near(p.ByMonth[1], 20) || !near(p.Annual, 420) {
+		t.Fatalf("近一年實際除息的金額或入帳月份錯誤：%v", p.ByMonth)
+	}
+}
+
+func TestPlanRecentYearCoverage(t *testing.T) {
+	o := PlanOpts{Years: 1}
+	r := ViewRow{Date: "2025-12-30", Close: ptr(100), mkts: []string{"上櫃"},
+		divs: []Div{{Date: "2025-07-01", date: mustDay("2025-07-01"), Cash: 3, PreClose: 100}}}
+	v := &View{end: mustDay("2026-01-02"), cov: map[string]map[int]time.Time{"上櫃": {2025: mustDay(r.Date)}}}
+	if _, why := evalCandidate(v, &r, o); why == "" {
+		t.Fatal("缺少視窗起點所在年度的資料應暫停試算")
+	}
+	v.cov["上櫃"][2024] = mustDay("2024-12-31")
+	if _, why := evalCandidate(v, &r, o); why != "" {
+		t.Fatalf("跨年時資料涵蓋到該市場收盤日即可：%s", why)
+	}
+	r.divs[0].Mixed = true
+	if _, why := evalCandidate(v, &r, o); why != reasonPendingDetail {
+		t.Fatalf("未拆出現金的權息應等候明細，得到 %q", why)
+	}
+	r.divs = nil
+	r.Next = &Next{Date: "2026-01-06", Cash: 10}
+	if _, why := evalCandidate(v, &r, o); why == "" {
+		t.Fatal("只有預告、近一年沒有實際除息的標的不應入選")
+	}
+}
+
+func TestPlanRecentYearExtraPayments(t *testing.T) {
+	v := &View{end: mustDay("2024-02-29")}
+	r := ViewRow{Close: ptr(100), divs: []Div{{date: mustDay("2023-02-28"), Mixed: true}}}
+	for i := range 12 {
+		date := mustDay("2023-03-01").AddDate(0, 0, i)
+		r.divs = append(r.divs, Div{Date: day(date), date: date, Cash: 1})
+	}
+	r.divs = append(r.divs, Div{Date: day(v.end), date: v.end, Cash: 18})
+	c, why := evalCandidate(v, &r, PlanOpts{Years: 1})
+	if why != "" || c.Freq != 13 || !near(c.Est, 30) || len(c.Months) != 2 ||
+		!near(c.Share[3], 0.4) || !near(c.Share[2], 0.6) {
+		t.Fatalf("同月多筆及閏日特別股利應全部列入，不能攤平到每月：%s，%+v", why, c)
+	}
+	r.divs = append(r.divs, Div{date: v.end, Mixed: true})
+	if _, why := evalCandidate(v, &r, PlanOpts{Years: 1}); why != reasonPendingDetail {
+		t.Fatalf("近一年還有未拆出現金的權息，得到 %q", why)
+	}
+}
+
+func TestPlanRecentYearETFPremium(t *testing.T) {
+	v := &View{end: mustDay("2026-06-30")}
+	r := ViewRow{Kind: "ETF", Close: ptr(40),
+		divs: []Div{{Date: "2026-06-01", date: mustDay("2026-06-01"), Cash: 8, PreClose: 40}},
+		dists: []ETFDist{
+			{Date: "2026-06-01", Mix: &DistMix{Dividend: 50, Equalization: 50}},
+			{Date: "2026-07-01", Overseas: true}, // 下一次的配息來源不影響近一年
+		}}
+	// 每股 4 元股利、4 元平準金。無論是否計入平準金，買 5000 股才達補充保費門檻。
+	for include, want := range map[bool]float64{false: 10, true: 20} {
+		c, why := evalCandidate(v, &r, PlanOpts{Years: 1, CountEq: include, NHI: nhiDeduct})
+		if why != "" || !near(c.Est, want) || !near(c.lp, want-10*nhiRate) {
+			t.Fatalf("計入平準金 %v，預估殖利率 %v，扣費後 %v，%s", include, c.Est, c.lp, why)
+		}
+		if c.maxShares() != 4999 || !near(holding(c, 5000).Premium, 20000*nhiRate) {
+			t.Fatal("近一年模式應依每筆股利所得計算補充保費與股數上限")
+		}
+	}
+}
+
+func TestPlanRecentYearSwitchBack(t *testing.T) {
+	v := &View{end: mustDay("2026-06-30")}
+	for _, code := range []string{"A", "B", "C"} {
+		r := ViewRow{Code: code, Close: ptr(100), byYear: map[int]*YearStat{}}
+		for y := 2023; y <= 2026; y++ {
+			date := time.Date(y, 6, 1, 0, 0, 0, 0, time.UTC)
+			d := Div{Date: day(date), date: date, Cash: 4, PreClose: 100}
+			if y == 2026 {
+				d.Cash = 40
+			}
+			if code == "B" && y == 2023 {
+				d.Cash = 1 // 配息不穩
+			}
+			if code == "C" {
+				d.PreClose = 180 // 含息報酬為負
+			}
+			r.divs = append(r.divs, d)
+			addYearDiv(r.byYear, d)
+		}
+		v.Rows = append(v.Rows, r)
+	}
+	o := PlanOpts{Years: 1, Monthly: 10, Spread: 1, NHI: nhiAvoid}
+	if p := buildPlan(v, o); len(p.Candidates) != 3 || !near(p.Capital, 300) {
+		t.Fatalf("近一年應保留三檔高股息，本金 %v，候選 %v", p.Capital, p.Candidates)
+	}
+	o.Years = 3
+	p := buildPlan(v, o)
+	if len(p.Candidates) != 1 || p.Candidates[0].Code != "A" || !near(p.Capital, 3000) {
+		t.Fatalf("切回三年應恢復穩定配息篩選和中位數估算，本金 %v，候選 %v", p.Capital, p.Candidates)
+	}
+}

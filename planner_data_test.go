@@ -85,6 +85,7 @@ func TestPlannerDataRoundTrip(t *testing.T) {
 		}
 	}
 	for _, query := range []string{
+		"monthly=1000&years=1&k=1&required=3000%3A100",
 		"monthly=30000&years=3&k=2",
 		"monthly=5000&years=3&k=1",
 		"monthly=500&years=5&k=1&mode=every&nhi=avoid&kind=ETF",

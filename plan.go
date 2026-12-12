@@ -1,7 +1,10 @@
 package main
 
-// plan.go — 存股規劃：輸入每個月想領多少股息，從配息穩定的股票和 ETF 裡，
+// plan.go — 存股規劃：輸入每個月想領多少股息，從股票和 ETF 裡，
 // 估算達到月領目標所需的本金和各檔股數。
+//
+// 「近一年」只用各市場收盤日往回 12 個月已除息的現金股利。特別股利也全數計入，
+// 不含未來預告，不套用下列多年穩定性篩選及中位數上限。
 //
 // 哪些算「穩定配息」（每一項都要符合）：
 //   - 最近 N 個完整年度（N = 3、5 或 10）每一年都有配現金
@@ -15,7 +18,7 @@ package main
 //   - 近 N 年殖利率的中位數：某一年賣地、賣廠發特別股利，中位數不會被拉高（平均數會）
 //
 // ETF 的配息有一部分來自「收益平準金」時（申購的錢裡預先留下來配息用的，配出來等於拿回本金），
-// 預設把這部分從保守殖利率扣掉，不算收入。
+// 預設把這部分從試算殖利率扣掉，不算收入。
 //
 // 二代健保補充保費：單次給付的股利所得、利息所得達 2 萬元，扣 2.11%。股票的現金股利全部算（配股以面額 10 元算），
 // ETF 只算股利所得和國內的利息所得（收益平準金、資本利得不算；只配海外所得的 ETF 不扣）。兩種處理方式：
@@ -52,7 +55,7 @@ const (
 type PlanOpts struct {
 	Monthly    float64         `json:"monthly"`            // 每個月想領多少（元）
 	EveryMonth bool            `json:"everyMonth"`         // true：每個月都要入帳；false：全年平均每月
-	Years      int             `json:"years"`              // 至少連續幾個完整年度有配息
+	Years      int             `json:"years"`              // 1 看近 12 個月，3、5、10 看連續配息的完整年度
 	Kind       string          `json:"kind"`               // "" / "ETF" / "股票"
 	Spread     int             `json:"spread"`             // 至少分散幾檔（每一檔最多占 1/Spread）
 	KeepLoss   bool            `json:"keepLoss"`           // 含息報酬是負的也列入
@@ -70,14 +73,14 @@ type payment struct {
 	raw  float64 // 同上，但沒有換算股票分割：壓 2 萬時用這個，大跌被誤認成分割時也壓得住
 }
 
-// Candidate 是一檔符合「穩定配息」條件的標的。
+// Candidate 是一檔符合試算條件的標的。
 type Candidate struct {
 	Code      string      `json:"code"`
 	Name      string      `json:"name"`
 	Market    string      `json:"market"`
 	Kind      string      `json:"kind"`
 	Price     float64     `json:"price"`
-	Est       float64     `json:"est"`       // 保守殖利率（%）
+	Est       float64     `json:"est"`       // 試算殖利率（%）
 	CurYield  float64     `json:"curYield"`  // 最近一年配息 ÷ 現價（%）
 	MedYield  float64     `json:"medYield"`  // 近 N 年殖利率中位數（%）
 	MinYield  float64     `json:"minYield"`  // 近 N 年最低的一年（%）
@@ -125,23 +128,23 @@ type portfolio struct {
 	Premium  float64     `json:"premium"` // 預估一年被扣的補充保費
 	Net      float64     `json:"net"`     // 扣掉補充保費後一年領多少
 	ByMonth  [12]float64 `json:"byMonth"` // 各月份預估入帳（扣掉補充保費後）
-	Yield    float64     `json:"yield"`   // 整個組合的保守殖利率（%）
+	Yield    float64     `json:"yield"`   // 整個組合的試算殖利率（%）
 }
 
 type Plan struct {
 	PlanOpts
 	portfolio
 	DataDate      string        `json:"dataDate"`
-	FromYear      int           `json:"fromYear"`
-	ToYear        int           `json:"toYear"`
+	FromYear      int           `json:"fromYear,omitempty"`
+	ToYear        int           `json:"toYear,omitempty"`
 	Compare       []SpreadCost  `json:"compare"`
 	AutoCapital   float64       `json:"autoCapital,omitempty"` // 相同條件下，取消所有必選股的試算本金
-	Candidates    []Candidate   `json:"candidates"`            // 全部符合條件的，保守殖利率高到低
+	Candidates    []Candidate   `json:"candidates"`            // 全部符合條件的，試算殖利率高到低
 	Excluded      []Candidate   `json:"excluded"`              // 使用者排除的
 	Reasons       []ReasonCount `json:"reasons"`               // 不符合條件的原因與檔數
 	PendingDetail int           `json:"pendingDetail"`         // 等「權息」明細補抓才能判斷的檔數
 	Total         int           `json:"total"`                 // 這個類型總共幾檔
-	Pool          int           `json:"pool"`                  // 實際拿來配置的檔數（保守殖利率最高的前幾檔）
+	Pool          int           `json:"pool"`                  // 實際拿來配置的檔數
 	Warn          string        `json:"warn,omitempty"`
 }
 
@@ -212,8 +215,11 @@ func (cache *planCache) matches(o PlanOpts) bool {
 func screenCandidates(v *View, o PlanOpts) *planCache {
 	o.Exclude = maps.Clone(o.Exclude)
 	o.Required = maps.Clone(o.Required)
-	p := Plan{PlanOpts: o, DataDate: v.DataDate, ToYear: v.end.Year() - 1}
-	p.FromYear = p.ToYear - o.Years + 1
+	p := Plan{PlanOpts: o, DataDate: v.DataDate}
+	if o.Years != 1 {
+		p.ToYear = v.end.Year() - 1
+		p.FromYear = p.ToYear - o.Years + 1
+	}
 	reasons := map[string]int{}
 	blocked := make(map[string]string, len(o.Required))
 	for code := range o.Required {
@@ -231,9 +237,9 @@ func screenCandidates(v *View, o PlanOpts) *planCache {
 		c, why := evalCandidate(v, r, o)
 		switch {
 		case why != "":
-		case !o.KeepUneven && c.MinYield < c.MedYield/2:
+		case o.Years != 1 && !o.KeepUneven && c.MinYield < c.MedYield/2:
 			why = "配息忽高忽低（最差一年不到中位數的一半）"
-		case !o.KeepLoss && c.TotalRet != nil && *c.TotalRet < 0:
+		case o.Years != 1 && !o.KeepLoss && c.TotalRet != nil && *c.TotalRet < 0:
 			why = fmt.Sprintf("近 %d 年含息報酬是負的（賺股息、賠價差）", o.Years)
 		}
 		if minShares := o.Required[c.Code]; minShares > 0 {
@@ -312,7 +318,7 @@ func buildPlan(v *View, o PlanOpts) *Plan {
 		return &p
 	}
 	if len(cache.pool) == 0 {
-		p.Warn = "沒有符合條件的標的，試試放寬「至少連續配息」的年數或類型"
+		p.Warn = "沒有符合條件的標的，請檢查配息資料、標的類型或排除清單"
 		return &p
 	}
 	k := o.Spread
@@ -414,26 +420,15 @@ func capsFor(pool []Candidate, o PlanOpts) []float64 {
 	return caps
 }
 
-// evalCandidate 檢查一檔是否符合穩定配息的條件，符合時回傳算好的數字，不符合時回傳原因。
-func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
-	c := Candidate{Code: r.Code, Name: r.Name, Market: r.Market, Kind: r.Kind}
-	if r.Close == nil || *r.Close <= 0 {
-		return c, "沒有收盤價"
-	}
-	c.Price = *r.Close
-	end := v.end
-	lastY := end.Year() - 1
+// checkHistory 只供多年模式使用。回傳最高的年度殖利率與平準金占比，供提示使用。
+func (c *Candidate) checkHistory(v *View, r *ViewRow, o PlanOpts, mix map[string]*DistMix) (maxYield, maxEq float64, why string) {
+	lastY := v.end.Year() - 1
 	firstY := lastY - o.Years + 1
 	if !v.coversYears(r, firstY, lastY) {
-		return c, "歷年資料還沒抓齊"
+		return 0, 0, "歷年資料還沒抓齊"
 	}
 
-	// 收益平準金：配出來等於拿回本金，預設從每一年的殖利率扣掉（投信有揭露組成的配息才扣得到）。
-	mix := map[string]*DistMix{}
-	for _, d := range r.dists {
-		mix[d.Date] = d.Mix
-		c.Overseas = d.Overseas // 用最新一次的規則
-	}
+	// 投信有揭露組成時，預設從每一年的殖利率扣掉收益平準金。
 	eqCash, eqYield := map[int]float64{}, map[int]float64{}
 	if len(mix) > 0 {
 		for _, d := range r.divs {
@@ -447,18 +442,17 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 			}
 		}
 	}
-	maxEq := 0.0 // 近 N 年平準金占比最高的一年（%）
 
 	ys := make([]float64, 0, o.Years)
 	for y := firstY; y <= lastY; y++ {
 		s := r.byYear[y]
 		switch {
 		case s == nil || s.Cash <= 0:
-			return c, fmt.Sprintf("近 %d 年有沒配現金的年度", o.Years)
+			return 0, 0, fmt.Sprintf("近 %d 年有沒配現金的年度", o.Years)
 		case s.Mixed:
-			return c, reasonPendingDetail
+			return 0, 0, reasonPendingDetail
 		case s.noPrice:
-			return c, "缺除息前股價"
+			return 0, 0, "缺除息前股價"
 		}
 		yv := s.yield
 		maxEq = max(maxEq, eqCash[y]/s.Cash*100)
@@ -477,34 +471,91 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 		}
 		c.Streak++
 	}
+	c.MinYield, c.MedYield = slices.Min(ys), median(ys)
+	c.TotalRet = totalReturn(r.divs, firstY, v.end, c.Price)
+	return slices.Max(ys), maxEq, ""
+}
 
-	// 最近一年：最近 400 天內的配息加上已公告的下一次，取最近的「一年配息次數」筆。
-	cutoff, freqFrom := end.AddDate(0, 0, -400), end.AddDate(-3, 0, 0)
-	var recent []Div
+// planDividends 同時挑出試算用的現金股利與只配股的補充保費項目。
+// 近一年模式保留期間內每一筆，多年模式則以近三年的配息頻率推算一年筆數。
+func (r *ViewRow) planDividends(cutoff, end time.Time, oneYear bool) (recent []Div, stockOnly []payment, freq int) {
+	freqFrom := end.AddDate(-3, 0, 0)
 	var dates []time.Time
 	for _, d := range r.divs {
-		if d.date.After(end) || d.Cash <= 0 {
+		if d.date.After(end) {
 			continue
 		}
-		if d.date.After(cutoff) {
-			recent = append(recent, d)
-		}
-		if d.date.After(freqFrom) {
+		if !oneYear && d.Cash > 0 && d.date.After(freqFrom) {
 			dates = append(dates, d.date)
 		}
+		if !d.date.After(cutoff) {
+			continue
+		}
+		switch {
+		case d.Cash > 0 || oneYear && d.Mixed: // 尚未拆出現金的權息留給後續檢查
+			recent = append(recent, d)
+		case d.Stock > 0:
+			s := parValue * d.Stock
+			stockOnly = append(stockOnly, payment{subj: s, raw: s})
+		}
+	}
+	if oneYear {
+		return recent, stockOnly, len(recent)
 	}
 	if r.Next != nil {
 		nd := mustDay(r.Next.Date)
 		recent = append(recent, Div{Date: r.Next.Date, Cash: r.Next.Cash, Stock: r.Next.Stock, date: nd})
 		dates = append(dates, nd)
 	}
-	if len(recent) == 0 {
-		return c, "最近一年多沒有配息"
+	freq = payFreq(dates)
+	return recent[max(0, len(recent)-freq):], stockOnly[max(0, len(stockOnly)-freq):], freq
+}
+
+// evalCandidate 依選定的配息期間試算一檔標的，不符合時回傳原因。
+func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
+	c := Candidate{Code: r.Code, Name: r.Name, Market: r.Market, Kind: r.Kind}
+	if r.Close == nil || *r.Close <= 0 {
+		return c, "沒有收盤價"
 	}
-	c.Freq = payFreq(dates)
-	if len(recent) > c.Freq {
-		recent = recent[len(recent)-c.Freq:]
+	c.Price = *r.Close
+	oneYear := o.Years == 1
+	end := v.end
+	cutoff := end.AddDate(0, 0, -400)
+	if oneYear {
+		if t := mustDay(r.Date); !t.IsZero() {
+			end = t
+		}
+		cutoff = end.AddDate(-1, 0, 0)
+		if cutoff.Month() != end.Month() { // 2/29 往前一年，從去年 3/1 開始計入。
+			cutoff = cutoff.AddDate(0, 0, -1)
+		}
+		if !v.coversWindow(r, cutoff.AddDate(0, 0, 1), end) {
+			return c, "近一年資料還沒抓齊"
+		}
 	}
+	var fromDate, toDate string
+	if oneYear && len(r.dists) > 0 {
+		fromDate, toDate = day(cutoff), day(end)
+	}
+	mix := map[string]*DistMix{}
+	for _, d := range r.dists {
+		if oneYear && (d.Date <= fromDate || d.Date > toDate) {
+			continue
+		}
+		mix[d.Date] = d.Mix
+		c.Overseas = d.Overseas // 用期間內最新一次的規則
+	}
+	var maxYield, maxEq float64
+	if !oneYear {
+		var why string
+		maxYield, maxEq, why = c.checkHistory(v, r, o, mix)
+		if why != "" {
+			return c, why
+		}
+	}
+
+	recent, stockOnly, freq := r.planDividends(cutoff, end, oneYear)
+	c.Freq = freq
 	cash, yieldSum, split := 0.0, 0.0, false
 	for _, d := range recent {
 		if d.Mixed {
@@ -519,6 +570,9 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 		split = split || likelySplit(d.PreClose, c.Price)
 	}
 	if cash <= 0 {
+		if oneYear {
+			return c, "近一年沒有已除息的現金股利"
+		}
 		return c, "最近一年多沒有配息"
 	}
 	c.CurYield = cash / c.Price * 100
@@ -571,22 +625,14 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 		p.raw = p.subj / k
 		c.pays = append(c.pays, p)
 	}
-	// 只配股、沒配現金的（除權）也要算補充保費：配股以面額算股利所得。跟現金一樣只取最近的「一年配息次數」筆。
-	var stockOnly []payment
-	for _, d := range r.divs {
-		if d.Cash <= 0 && d.Stock > 0 && d.date.After(cutoff) && !d.date.After(end) {
-			s := parValue * d.Stock
-			stockOnly = append(stockOnly, payment{subj: s, raw: s})
-		}
-	}
-	c.pays = append(c.pays, stockOnly[max(0, len(stockOnly)-c.Freq):]...)
+	c.pays = append(c.pays, stockOnly...)
 	subj, paid := 0.0, 0.0
 	for _, p := range c.pays {
 		subj += p.subj
 		paid += p.cash
 	}
 	c.Taxable = subj / paid
-	if c.Kind == "ETF" && len(r.dists) == 0 {
+	if c.Kind == "ETF" && len(mix) == 0 {
 		c.Note = joinNote(c.Note, "查不到配息來源，補充保費先當作全部都要算")
 	}
 
@@ -599,20 +645,26 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 		if !o.CountEq {
 			cur *= 1 - eqNow/100
 			how = "保守殖利率已扣掉這部分"
+			if oneYear {
+				how = "試算殖利率已扣掉這部分"
+			}
 		}
-		c.Note = joinNote(c.Note, fmt.Sprintf("配息有一部分來自收益平準金（等於拿回本金）：最近一年 %.0f%%、近 %d 年最高的一年 %.0f%%，%s",
-			eqNow, o.Years, maxEq, how))
+		detail := fmt.Sprintf("最近一年 %.0f%%", eqNow)
+		if !oneYear {
+			detail += fmt.Sprintf("、近 %d 年最高的一年 %.0f%%", o.Years, maxEq)
+		}
+		c.Note = joinNote(c.Note, "配息有一部分來自收益平準金（等於拿回本金）："+detail+"，"+how)
 	}
 
-	c.MinYield, c.MedYield = slices.Min(ys), median(ys)
-	c.Est = math.Min(cur, c.MedYield)
-	if slices.Max(ys) > 2*c.MedYield || c.CurYield > 2*c.MedYield {
-		c.Note = joinNote(c.Note, "有一年特別高（可能是一次性的配息），已改用中位數估算")
-	}
-
-	c.TotalRet = totalReturn(r.divs, firstY, end, c.Price)
-	if c.TotalRet == nil {
-		c.Note = joinNote(c.Note, "含息報酬算不出來（股價前後差兩倍以上，可能是股票分割，也可能是大跌），沒有套用「賺股息、賠價差」的檢查")
+	c.Est = cur
+	if !oneYear {
+		c.Est = math.Min(cur, c.MedYield)
+		if maxYield > 2*c.MedYield || c.CurYield > 2*c.MedYield {
+			c.Note = joinNote(c.Note, "有一年特別高（可能是一次性的配息），已改用中位數估算")
+		}
+		if c.TotalRet == nil {
+			c.Note = joinNote(c.Note, "含息報酬算不出來（股價前後差兩倍以上，可能是股票分割，也可能是大跌），沒有套用「賺股息、賠價差」的檢查")
+		}
 	}
 
 	c.lp = c.Est
@@ -620,8 +672,8 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 		c.lp = c.Est - nhiRate*c.Taxable*c.CurYield // 保費跟 holding 一樣用最近一年實際配息估
 	}
 
-	// 入帳月份：除息後大約一個月入帳，以除息月份的下一個月估算。月配的直接平均分到 12 個月。
-	if c.Freq >= 12 {
+	// 預估除息的下個月入帳。近一年模式即使有 12 筆也依各筆的月份和金額分配。
+	if !oneYear && c.Freq >= 12 {
 		for m := range c.Share {
 			c.Share[m] = 1.0 / 12
 		}

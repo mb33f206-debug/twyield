@@ -10,6 +10,7 @@
 //	twyield csv -o 資料夾   把最新資料輸出成兩個 CSV
 //	twyield pages -o bin/pages  匯出靜態網頁與行情資料，試算引擎另由 scripts/build-pages.mjs 編譯
 //	twyield plan -monthly 30000 -every -need 5 -kind ETF -k 5 -nhi avoid
+//	twyield plan -monthly 30000 -need 1  只看近 12 個月已除息的現金股利，包含特別股利
 //	twyield plan -monthly 30000 -required 2330:100,0056:1000
 //	                        存股規劃：依月領目標估算本金與股數（網頁上的「存股規劃」也是這個）
 //
@@ -69,7 +70,7 @@ func main() {
 	case "plan":
 		monthly = fs.Float64("monthly", 30000, "每個月想領多少（元）")
 		every = fs.Bool("every", false, "每個月都要入帳（預設是全年平均每月）")
-		need = fs.Int("need", 5, "至少連續幾個完整年度有配現金（3、5、10）")
+		need = fs.Int("need", 5, "配息紀錄（1 看近 12 個月，3、5、10 看連續配息的完整年度）")
 		kind = fs.String("kind", "", "只看 ETF 或 股票（預設全部）")
 		spread = fs.Int("k", 5, "至少分散幾檔")
 		required = fs.String("required", "", "必選代號與最低股數，例如 2330:100,0056:1000，省略股數代表至少 1 股")
@@ -228,8 +229,16 @@ func printPlan(p *Plan) {
 	if p.NHI == nhiAvoid {
 		nhi = "每筆都壓在 2 萬以下"
 	}
-	fmt.Printf("資料日期 %s｜每月 %.0f 元（%s）｜%d–%d 年每年都有配現金｜至少分散 %d 檔｜%s\n",
-		p.DataDate, p.Monthly, mode, p.FromYear, p.ToYear, p.Spread, nhi)
+	period := fmt.Sprintf("%d–%d 年每年都有配現金", p.FromYear, p.ToYear)
+	yieldLabel := "保守"
+	columns := fmt.Sprintf("%7s %7s %7s %8s", yieldLabel, "近一年", "中位數", "含息報酬")
+	if p.Years == 1 {
+		period = "近 12 個月已除息的現金股利（含一次性高額配息）"
+		yieldLabel = "近一年試算"
+		columns = fmt.Sprintf("%7s %7s", "試算", "原始")
+	}
+	fmt.Printf("資料日期 %s｜每月 %.0f 元（%s）｜%s｜至少分散 %d 檔｜%s\n",
+		p.DataDate, p.Monthly, mode, period, p.Spread, nhi)
 	fmt.Printf("共 %d 檔，符合條件 %d 檔，使用者排除 %d 檔\n", p.Total, len(p.Candidates), len(p.Excluded))
 	for _, r := range p.Reasons {
 		fmt.Printf("  不符合：%s %d 檔\n", r.Reason, r.N)
@@ -240,12 +249,16 @@ func printPlan(p *Plan) {
 	if len(p.Holdings) == 0 {
 		return
 	}
-	fmt.Printf("\n%-7s %-12s %8s %8s %10s %6s %7s %7s %7s %8s %9s %8s %8s %8s %s\n",
-		"代號", "名稱", "股價", "股數", "金額", "占比", "保守", "近一年", "中位數", "含息報酬", "年領", "補充保費", "單次最多", "計費", "入帳月")
+	fmt.Printf("\n%-7s %-12s %8s %8s %10s %6s %s %9s %8s %8s %8s %s\n",
+		"代號", "名稱", "股價", "股數", "金額", "占比", columns, "年領", "補充保費", "單次最多", "計費", "入帳月")
 	for _, h := range p.Holdings {
-		tr := "—"
-		if h.TotalRet != nil {
-			tr = fmt.Sprintf("%.0f%%", *h.TotalRet)
+		yields := fmt.Sprintf("%6.2f%% %6.2f%%", h.Est, h.CurYield)
+		if p.Years != 1 {
+			tr := "—"
+			if h.TotalRet != nil {
+				tr = fmt.Sprintf("%.0f%%", *h.TotalRet)
+			}
+			yields += fmt.Sprintf(" %6.2f%% %8s", h.MedYield, tr)
 		}
 		weight := fmt.Sprintf("%.2f%%", h.Weight)
 		if h.Weight < 0.01 {
@@ -254,11 +267,11 @@ func printPlan(p *Plan) {
 		if shares := p.Required[h.Code]; shares > 0 {
 			h.Note = joinNote(h.Note, fmt.Sprintf("必選，至少 %d 股", shares))
 		}
-		fmt.Printf("%-7s %-12s %8.2f %8d %10.0f %6s %6.2f%% %6.2f%% %6.2f%% %8s %9.0f %8.0f %8.0f %8.0f %v %s\n", h.Code, h.Name, h.Price,
-			h.Shares, h.Cost, weight, h.Est, h.CurYield, h.MedYield, tr, h.Annual, h.Premium, h.MaxPay, h.MaxSubj, h.Months, h.Note)
+		fmt.Printf("%-7s %-12s %8.2f %8d %10.0f %6s %s %9.0f %8.0f %8.0f %8.0f %v %s\n", h.Code, h.Name, h.Price,
+			h.Shares, h.Cost, weight, yields, h.Annual, h.Premium, h.MaxPay, h.MaxSubj, h.Months, h.Note)
 	}
-	fmt.Printf("\n本金 %.0f 元｜預估年領 %.0f 元，補充保費 %.0f 元，實領 %.0f 元（月均 %.0f）｜組合保守殖利率 %.2f%%\n",
-		p.Capital, p.Annual, p.Premium, p.Net, p.Net/12, p.Yield)
+	fmt.Printf("\n本金 %.0f 元｜預估年領 %.0f 元，補充保費 %.0f 元，實領 %.0f 元（月均 %.0f）｜組合%s殖利率 %.2f%%\n",
+		p.Capital, p.Annual, p.Premium, p.Net, p.Net/12, yieldLabel, p.Yield)
 	if p.AutoCapital > 0 {
 		fmt.Printf("未設必選時本金 %.0f 元｜指定必選後相差 %+.0f 元\n", p.AutoCapital, p.Capital-p.AutoCapital)
 	}

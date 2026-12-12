@@ -167,6 +167,7 @@ details.tableview summary { cursor: pointer; color: var(--accent-ink); font-size
 .plan-form .field { display: inline-flex; align-items: center; gap: 8px; color: var(--text-2); white-space: nowrap; }
 .plan-form .field input[type="number"] { width: 64px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .plan-form .check { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); cursor: pointer; }
+.plan-form .check[hidden] { display: none; }
 .picks { margin-top: 16px; }
 .picks form, #pickList, .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .picks input { background: var(--surface); padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; }
@@ -208,6 +209,8 @@ table.data td.act { width: 1%; }
   .status { margin-left: 0; }
   .table-scroll { max-height: none; }
   .tile .value { font-size: 18px; }
+  .plan-form .field { flex-wrap: wrap; }
+  .seg[data-p="years"] button { padding-inline: 6px; }
 }
 </style>
 </head>
@@ -281,11 +284,12 @@ table.data td.act { width: 1%; }
           <button type="button" data-v="every">每個月都要入帳</button>
         </div>
       </div>
-      <div class="field">至少連續配息
-        <div class="seg" data-p="years" role="group" aria-label="至少連續配息幾年">
-          <button type="button" data-v="3">3 年</button>
-          <button type="button" data-v="5">5 年</button>
-          <button type="button" data-v="10">10 年</button>
+      <div class="field">配息紀錄
+        <div class="seg" data-p="years" role="group" aria-label="配息紀錄">
+          <button type="button" data-v="1">近一年</button>
+          <button type="button" data-v="3">連續 3 年</button>
+          <button type="button" data-v="5">連續 5 年</button>
+          <button type="button" data-v="10">連續 10 年</button>
         </div>
       </div>
       <div class="field">標的
@@ -305,6 +309,9 @@ table.data td.act { width: 1%; }
       <label class="check"><input type="checkbox" id="pKeepUneven"> 也列入配息忽高忽低的</label>
       <label class="check"><input type="checkbox" id="pKeepLoss"> 也列入「賺股息、賠價差」的</label>
       <label class="check"><input type="checkbox" id="pCountEq"> ETF 的收益平準金也算收入</label>
+    </div>
+    <div id="recentHint" class="notice" hidden>
+      只看各檔資料日往前 12 個月已除息的現金股利，不含未來預告。<b>一次性高額配息也會列入。</b>若未來配息減少，實領可能低於目標。
     </div>
     <section class="card picks" aria-labelledby="picksTitle">
       <h3 id="picksTitle">必選持股</h3>
@@ -851,6 +858,9 @@ function syncPlanForm() {
   $("#pKeepLoss").checked = plan.keepLoss;
   $("#pKeepUneven").checked = plan.keepUneven;
   $("#pCountEq").checked = plan.countEq;
+  $("#recentHint").hidden = plan.years !== "1";
+  $("#pKeepLoss").closest("label").hidden = plan.years === "1";
+  $("#pKeepUneven").closest("label").hidden = plan.years === "1";
   document.querySelectorAll("#planView .seg").forEach(seg => seg.querySelectorAll("button").forEach(b =>
     b.setAttribute("aria-pressed", String(b.dataset.v === String(plan[seg.dataset.p])))));
 }
@@ -963,8 +973,10 @@ async function runPlan(seq) {
     k: plan.k, nhi: plan.nhi, exclude: plan.exclude.join(",")});
   const required = Object.entries(plan.required).map(([code, shares]) => code + ":" + shares);
   if (required.length) q.set("required", required.join(","));
-  if (plan.keepLoss) q.set("keepLoss", "1");
-  if (plan.keepUneven) q.set("keepUneven", "1");
+  if (plan.years !== "1") {
+    if (plan.keepLoss) q.set("keepLoss", "1");
+    if (plan.keepUneven) q.set("keepUneven", "1");
+  }
   if (plan.countEq) q.set("countEq", "1");
   if (isPages && !planData) out.innerHTML = '<div class="empty" role="status">正在載入試算資料，將在這台裝置上計算…</div>';
   out.classList.add("busy");
@@ -1016,6 +1028,12 @@ function renderPlan() {
   const d = planData, out = $("#planOut");
   const holdings = d.holdings || [], cands = d.candidates || [], excluded = d.excluded || [], reasons = d.reasons || [];
   const chosen = new Set(holdings.map(h => h.code));
+  const recent = d.years === 1;
+  const yieldLabel = recent ? "近一年試算殖利率" : "保守殖利率";
+  const eqHint = d.countEq ? "計入 ETF 收益平準金" : "扣除 ETF 已揭露的收益平準金";
+  const yieldHead = recent
+    ? `<th title="${eqHint}，未扣補充保費">${yieldLabel}</th><th title="近一年現金股利合計 ÷ 現價，含收益平準金">原始殖利率</th>`
+    : `<th title="最近一年配息÷現價，和近 N 年殖利率中位數，取比較低的">${yieldLabel}</th>`;
   const parts = [];
   if (d.warn) parts.push(`<div class="notice">${esc(d.warn)}</div>`);
   const det = state.status && state.status.details;
@@ -1034,7 +1052,7 @@ function renderPlan() {
     parts.push(`<div class="tiles">
       ${tileHTML(["預估所需本金", int(d.capital) + " 元", "約 " + wan(d.capital)], "hero")}
       ${tileHTML(["預估每年實領", int(d.net) + " 元", `${mode} ${int(d.net / 12)} 元・${nhiHint}`])}
-      ${tileHTML(["組合保守殖利率", pct(d.yield), `每 100 萬一年約領 ${int(d.yield * 10000)} 元（扣保費前）`])}
+      ${tileHTML(["組合" + yieldLabel, pct(d.yield), `每 100 萬一年約領 ${int(d.yield * 10000)} 元（扣保費前）`])}
       ${tileHTML(["買幾檔", holdings.length + " 檔", `單檔最高占 ${pct(holdings[0].weight)}`])}
     </div>`);
     parts.push(allocationSummary(d));
@@ -1046,20 +1064,23 @@ function renderPlan() {
       <div class="sub">買進股數包含零股。為符合單檔占比上限，可能額外買進少量股數。點選個股可查看歷年配息。</div>
       <div class="table-scroll"><table class="data">
         <thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">類型</th><th>股價</th><th>買進</th><th>金額</th><th>占比</th>
-          <th title="最近一年配息÷現價，和近 N 年殖利率中位數，取比較低的">保守殖利率</th><th>預估年領</th>
+          ${yieldHead}<th>預估年領</th>
           <th title="單次給付的股利所得、利息所得達 2 萬元扣 2.11%">補充保費</th>
           <th title="預估單次最多入帳多少；括號裡是其中要算補充保費的部分，不到 2 萬不扣">單次最多</th>
-          <th class="l">入帳月份</th><th title="從 N 年前買進抱到現在，股價漲跌加上領到的股息">含息報酬</th><th class="l">配息來源（近一年）</th><th></th></tr></thead>
+          <th class="l">入帳月份</th>${recent ? "" : `<th title="從 N 年前買進抱到現在，股價漲跌加上領到的股息">含息報酬</th>`}
+          <th class="l">配息來源（近一年）</th><th></th></tr></thead>
         <tbody>${holdings.map(h => `<tr tabindex="0" data-code="${esc(h.code)}">
           <td class="l">${esc(h.code)}${d.required?.[h.code] ? ' <span class="badge etf">必選</span>' : ""}</td>${nameCell(h)}
           <td class="l">${badges(h)}</td>
           <td>${price(h.price)}</td><td>${lots(h.shares)}</td><td>${int(h.cost)}</td><td>${h.weight < 0.01 ? "&lt;0.01%" : pct(h.weight)}</td>
-          <td>${pct(h.est)}</td><td>${int(h.annual)}</td><td>${h.premium > 0 ? int(h.premium) : "—"}</td>
+          <td>${pct(h.est)}</td>${recent ? `<td>${pct(h.curYield)}</td>` : ""}
+          <td>${int(h.annual)}</td><td>${h.premium > 0 ? int(h.premium) : "—"}</td>
           <td>${int(h.maxPay)}${h.maxSubj < h.maxPay - 0.5 ? `<span class="muted">（${int(h.maxSubj)}）</span>` : ""}</td>
-          <td class="l">${monthsText(h.months)}</td><td>${signed(h.totalRet)}</td><td class="l">${sourceText(h)}</td>
+          <td class="l">${monthsText(h.months)}</td>${recent ? "" : `<td>${signed(h.totalRet)}</td>`}<td class="l">${sourceText(h)}</td>
           <td class="act">${pickActions(h.code, "換掉")}</td></tr>`).join("")}
-          <tr><td class="l" colspan="5"><b>合計</b></td><td><b>${int(d.capital)}</b></td><td>100%</td><td>${pct(d.yield)}</td><td><b>${int(d.annual)}</b></td>
-            <td>${d.premium > 0 ? int(d.premium) : "—"}</td><td colspan="5"></td></tr>
+          <tr><td class="l" colspan="5"><b>合計</b></td><td><b>${int(d.capital)}</b></td><td>100%</td><td>${pct(d.yield)}</td>
+            ${recent ? "<td>—</td>" : ""}<td><b>${int(d.annual)}</b></td>
+            <td>${d.premium > 0 ? int(d.premium) : "—"}</td><td colspan="${recent ? 4 : 5}"></td></tr>
         </tbody></table></div></section>`);
     parts.push(`<section class="card"><h3>每個月預估入帳</h3>
       <div class="sub">${d.everyMonth ? "每個月都達到目標。" : "全年合計達標，各月份會有多有少；想要每個月都有，改選「每個月都要入帳」。"}
@@ -1073,17 +1094,23 @@ function renderPlan() {
   }
 
   const list = cands.slice(0, candShown);
+  const criteria = recent
+    ? `依近一年試算殖利率排序。原始殖利率包含 ETF 收益平準金，試算時${eqHint}。兩者皆未扣補充保費。`
+    : `${d.fromYear}–${d.toYear} 年每一年都有配現金、最近一年還有配${d.keepUneven ? "" : "、最差一年至少有中位數的一半"}${d.keepLoss ? "" : "、含息報酬不是負的"}，依保守殖利率排序。`;
   parts.push(`<section class="card"><h3>符合條件的標的（${cands.length} 檔）</h3>
-    <div class="sub">${d.fromYear}–${d.toYear} 年每一年都有配現金、最近一年還有配${d.keepUneven ? "" : "、最差一年至少有中位數的一半"}${d.keepLoss ? "" : "、含息報酬不是負的"}，依保守殖利率排序。
+    <div class="sub">${criteria}
       配置時從其中 ${d.pool} 檔裡挑，包含必選股、殖利率較高的標的及按月入帳所需的標的。</div>
     ${cands.length ? `<div class="table-scroll"><table class="data">
-      <thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">類型</th><th>股價</th><th>保守殖利率</th><th>最近一年</th>
-        <th>近${d.years}年中位數</th><th>最低一年</th><th>含息報酬</th><th>連續配息</th><th class="l">入帳月份</th><th class="l">配息來源（近一年）</th><th></th></tr></thead>
+      <thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">類型</th><th>股價</th>${yieldHead}
+        ${recent ? "" : `<th>最近一年</th><th>近${d.years}年中位數</th><th>最低一年</th><th>含息報酬</th><th>連續配息</th>`}
+        <th class="l">入帳月份</th><th class="l">配息來源（近一年）</th><th></th></tr></thead>
       <tbody>${list.map(c => `<tr tabindex="0" data-code="${esc(c.code)}">
         <td class="l">${esc(c.code)}${chosen.has(c.code) ? ` <span class="badge etf">已選</span>` : ""}</td>${nameCell(c)}
         <td class="l">${badges(c)}</td>
-        <td>${price(c.price)}</td><td><b>${pct(c.est)}</b></td><td>${pct(c.curYield)}</td><td>${pct(c.medYield)}</td><td>${pct(c.minYield)}</td>
-        <td>${signed(c.totalRet)}</td><td>${c.streak}${c.streakAll ? "+" : ""} 年</td><td class="l">${monthsText(c.months)}</td><td class="l">${sourceText(c)}</td>
+        <td>${price(c.price)}</td><td><b>${pct(c.est)}</b></td><td>${pct(c.curYield)}</td>
+        ${recent ? "" : `<td>${pct(c.medYield)}</td><td>${pct(c.minYield)}</td>
+          <td>${signed(c.totalRet)}</td><td>${c.streak}${c.streakAll ? "+" : ""} 年</td>`}
+        <td class="l">${monthsText(c.months)}</td><td class="l">${sourceText(c)}</td>
         <td class="act">${pickActions(c.code, "排除")}</td></tr>`).join("")}</tbody></table></div>
       ${cands.length > candShown ? `<button type="button" class="btn" id="moreCands" style="margin-top:10px">再顯示 30 檔</button>` : ""}` : ""}
     </section>`);
@@ -1093,21 +1120,24 @@ function renderPlan() {
   }
   parts.push(`<details class="method card"><summary>怎麼算的、有哪些沒算進去</summary><ul>
     <li>必選股也要符合篩選條件。最低股數是下限，試算可能分配更多。若有一檔無法納入，會說明原因並暫停顯示組合。解除必選後，該檔仍可能由系統選入。</li>
+    ${recent ? `
+    <li>「原始殖利率」用各檔資料日往前 12 個月已除息的每股現金股利合計除以現價。疑似股票分割時，改用每筆配息除以除息前股價後加總。</li>
+    <li>「近一年試算殖利率」以原始殖利率為基礎，${eqHint}。不限連續配息年數，不檢查配息穩定性或含息報酬，也不用多年中位數限制高額配息。</li>` : `
     <li>只留配息穩定的：最近 ${d.years} 個完整年度（${d.fromYear}–${d.toYear}）每一年都有配現金，而且最近一年還有在配。</li>
     <li>每一檔的「保守殖利率」取兩個數字裡比較低的：最近一年配息 ÷ 現在股價，以及近 ${d.years} 年每年殖利率的中位數。</li>
     <li>用中位數不用平均數，是為了不被某一年賣地、賣廠發的特別股利拉高。例如五年殖利率是 2%、2%、2%、2%、30%，平均是 7.6%，中位數是 2%。</li>
     <li>配息忽高忽低：最差那一年的殖利率連中位數的一半都不到，例如前幾年只配 1%、最近幾年突然配到 8%，預設不列入，因為以後很可能又掉回去。</li>
-    <li>「賺股息、賠價差」：從 ${d.fromYear} 年第一次除息前買進、抱到現在，股價跌掉的比領到的股息還多。預設不列入。</li>
+    <li>「賺股息、賠價差」：從 ${d.fromYear} 年第一次除息前買進、抱到現在，股價跌掉的比領到的股息還多。預設不列入。</li>`}
     <li>每檔最多占實際投入本金的 1/${d.spread}。試算會將股數進位，再調整持股並檢查占比與實領金額。選「每個月都要入帳」時，入帳最少的月份也要達標。</li>
-    <li>收益平準金：ETF 在大家申購時先從申購款留下來、之後拿來配息的錢，配出來等於拿回自己的本金（基金淨值會跟著減少）。${d.countEq ? "目前設定把它也算成收入。" : "預設把這部分從每一年的殖利率扣掉，不算收入（中位數、最低一年也是扣完的）。"}
-      配息來源用投信公告的預估組成（集保基金資訊觀測站），大約 2023 年以後才有，更早的年度沒辦法扣。</li>
+    <li>收益平準金：ETF 在大家申購時先從申購款留下來、之後拿來配息的錢，配出來等於拿回自己的本金（基金淨值會跟著減少）。${recent ? "" : d.countEq ? "目前設定把它也算成收入。" : "預設把這部分從每一年的殖利率扣掉，不算收入（中位數、最低一年也是扣完的）。"}
+      配息來源用投信公告的預估組成（集保基金資訊觀測站）${recent ? "。" : "，大約 2023 年以後才有，更早的年度沒辦法扣。"}</li>
     <li>配息來源大多是「資本利得」的 ETF（賣股票賺的價差），行情不好時配息可能縮水；「股利」「利息」比較穩定。</li>
     <li>二代健保補充保費：單次給付的股利所得或利息所得達 2 萬元，扣 2.11%。股票的現金股利全部算（配股以面額每股 10 元算）；
       ETF 只算股利所得和國內的利息所得，收益平準金、資本利得不算，只配海外所得的 ETF（多數海外債券 ETF）不扣。
       ${d.nhi === "avoid" ? "目前設定限制每一檔的股數，讓每一筆要算的金額都不到 2 萬元（以最近一年的實際配息估算），所以會多分散一些。"
         : "目前設定先假設每一筆都會被扣，用扣完的金額配置；實際上不到 2 萬的不會扣，領到的會比目標多一點。"}
       衛福部曾提出改成一年累計超過 2 萬就扣，行政院已指示暫緩；如果將來改制，「每筆壓在 2 萬以下」就沒有用了。</li>
-    <li>沒算進去的：買賣手續費、股利所得稅、未來股價漲跌和配息變化。含息報酬沒有把股息再投入。</li>
+    <li>沒算進去的：買賣手續費、股利所得稅、未來股價漲跌和配息變化。${recent ? "" : "含息報酬沒有把股息再投入。"}</li>
     <li>這是用過去的配息紀錄推估，不保證未來，也不是投資建議。買之前請再看一下各檔的配息政策和配息來源。</li>
   </ul></details>`);
 

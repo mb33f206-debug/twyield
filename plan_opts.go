@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// planOpts 解析存股規劃的查詢參數：monthly、mode（avg / every）、years（3 / 5 / 10）、kind、k、
+// planOpts 解析存股規劃的查詢參數：monthly、mode（avg / every）、years（1 / 3 / 5 / 10）、kind、k、
 // nhi（deduct / avoid）、countEq、keepLoss、keepUneven（1 或 true 表示勾選）、exclude、required（例如 2330:100,0056）。
 // maxYears 是資料庫抓了幾年的歷史（-years），連續配息年數不能超過它。
 func planOpts(q url.Values, maxYears int) (PlanOpts, error) {
@@ -31,8 +31,8 @@ func planOpts(q url.Values, maxYears int) (PlanOpts, error) {
 		return o, errors.New("補充保費只能選 deduct 或 avoid")
 	}
 	if y := q.Get("years"); y != "" {
-		if o.Years, err = strconv.Atoi(y); err != nil || (o.Years != 3 && o.Years != 5 && o.Years != 10) {
-			return o, errors.New("連續配息年數只能是 3、5、10")
+		if o.Years, err = strconv.Atoi(y); err != nil || (o.Years != 1 && o.Years != 3 && o.Years != 5 && o.Years != 10) {
+			return o, errors.New("配息年數只能是 1、3、5、10")
 		}
 	}
 	if o.Years > maxYears {

@@ -77,12 +77,12 @@ const {instance} = await WebAssembly.instantiate(wasm, go.importObject);
 void go.run(instance);
 assert.equal(globalThis.twyieldInit(new Uint8Array(data)), "", "試算引擎初始化失敗");
 
-function plan(k, required = "") {
-  const query = `monthly=30000&years=3&k=${k}` + (required ? `&required=${required}:100` : "");
+function plan(k, required = "", years = 3) {
+  const query = `monthly=30000&years=${years}&k=${k}` + (required ? `&required=${required}:100` : "");
   const p = JSON.parse(globalThis.twyieldPlan(query));
   assert(!p.error, `試算失敗：${p.error}`);
   assert(p.dataDate === view.dataDate && p.total === view.rows.length, "試算資料與總表不符");
-  assert(p.monthly === 30000 && p.years === 3 && p.spread === k, "試算參數有誤");
+  assert(p.monthly === 30000 && p.years === years && p.spread === k, "試算參數有誤");
   assert(p.candidates === null || Array.isArray(p.candidates), "候選清單格式有誤");
   if (p.warn && !required && (p.candidates?.length ?? 0) < k) {
     console.warn(`候選股不足：${p.warn}`);
@@ -104,9 +104,11 @@ function plan(k, required = "") {
   return p;
 }
 
-const result = plan(3);
-if (result.candidates?.length) {
+for (const years of [1, 3]) {
+  if (years > view.paidYears) continue;
+  const result = plan(3, "", years);
+  if (!result.candidates?.length) continue;
   const candidate = result.candidates.find(c => !result.holdings?.some(h => h.code === c.code));
-  plan(Math.min(3, result.candidates.length), (candidate ?? result.candidates[0]).code);
+  plan(Math.min(3, result.candidates.length), (candidate ?? result.candidates[0]).code, years);
 }
 console.log(`網站檢查通過，資料日期 ${view.dataDate}，共 ${view.rows.length} 檔。`);
