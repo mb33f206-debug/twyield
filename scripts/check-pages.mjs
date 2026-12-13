@@ -90,12 +90,14 @@ function plan(k, required = "", years = 3) {
   }
   assert(!p.warn && p.holdings?.length >= k && p.capital > 0, p.warn || "試算未產生配置");
   assert(Math.abs(p.holdings.reduce((sum, h) => sum + h.cost, 0) - p.capital) < 0.01, "持股金額合計與本金不符");
-  assert(p.net / 12 + 1e-7 >= p.monthly, "平均每月實領金額不足");
+  assert(p.net / 12 >= p.monthly * (1 - 1e-9), "平均每月實領金額不足");
   assert(p.byMonth.length === 12 && Math.abs(p.byMonth.reduce((a, b) => a + b, 0) - p.net) < 0.01,
     "各月入帳合計與全年實領金額不符");
   for (const h of p.holdings) {
     assert(Number.isSafeInteger(h.shares) && h.shares > 0, `${h.code} 股數有誤`);
-    assert(h.cost > 0 && h.cost * k <= p.capital + 1e-7, `${h.code} 持股金額有誤或超出分散上限`);
+    // 分散上限：少買一股後（只買一股時就是這一股）不超過本金的 1/k
+    assert(h.cost > 0 && Math.max(h.shares - 1, 1) * h.price * k <= p.capital * (1 + 1e-12) + 1e-7,
+      `${h.code} 持股金額有誤或超出分散上限`);
   }
   if (required) {
     assert(p.required?.[required] === 100 && p.holdings.some(h => h.code === required && h.shares >= 100),

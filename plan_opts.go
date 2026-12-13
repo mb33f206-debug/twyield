@@ -8,6 +8,26 @@ import (
 	"strings"
 )
 
+// candidatesShown 是 /api/plan 預設回傳的候選檔數（網頁一次顯示 30 檔，也是分散檔數的上限）。
+const candidatesShown = 30
+
+// planResponse 是網頁（/api/plan 和瀏覽器版）的試算結果：候選清單只留前 shown 檔（網頁按「再顯示」時加大），
+// 全部的檔數在 Matched。候選動輒上千檔，每次改目標都整份編碼、解析，花的時間是試算本身的十幾倍。
+func planResponse(v *View, q url.Values) (*Plan, error) {
+	o, err := planOpts(q, v.PaidYears)
+	if err != nil {
+		return nil, err
+	}
+	p := buildPlan(v, o)
+	p.Matched = len(p.Candidates)
+	shown := candidatesShown
+	if n, err := strconv.Atoi(q.Get("shown")); err == nil && n > shown {
+		shown = n
+	}
+	p.Candidates = p.Candidates[:min(shown, len(p.Candidates))]
+	return p, nil
+}
+
 // planOpts 解析存股規劃的查詢參數：monthly、mode（avg / every）、years（1 / 3 / 5 / 10）、kind、k、
 // nhi（deduct / avoid）、countEq、keepLoss、keepUneven（1 或 true 表示勾選）、exclude、required（例如 2330:100,0056）。
 // maxYears 是資料庫抓了幾年的歷史（-years），連續配息年數不能超過它。

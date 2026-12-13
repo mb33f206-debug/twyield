@@ -80,9 +80,9 @@ func buildView(st *Store, years int) (*View, error) {
 	for market, date := range dates {
 		last := mustDay(date)
 		v.dataYear[market] = last.Year()
-		w := window{end: last, l12From: last.AddDate(-1, 0, 1)}
+		w := window{end: last, l12From: yearsBack(last, 1).AddDate(0, 0, 1)}
 		for _, n := range v.Wins {
-			w.winFrom = append(w.winFrom, last.AddDate(-n, 0, 1))
+			w.winFrom = append(w.winFrom, yearsBack(last, n).AddDate(0, 0, 1))
 		}
 		windows[market] = w
 	}
@@ -99,7 +99,7 @@ func buildView(st *Store, years int) (*View, error) {
 		v.Coverage = append(v.Coverage, ci)
 	}
 
-	divs := mergeDivs(st, results, anns, details, dates)
+	divs := mergeDivs(st, results, anns, details, dates, cov)
 	upcoming := map[string]Announce{}
 	for _, a := range anns {
 		d := day(a.Date)
@@ -111,7 +111,21 @@ func buildView(st *Store, years int) (*View, error) {
 		}
 	}
 
+	// 剛轉上市（櫃）的證券：另一個市場的快照還沒更新時，同一個代號會出現兩次，只留收盤日比較新的那一筆。
+	at := make(map[string]int, len(rows))
+	unique := make([]Row, 0, len(rows))
 	for _, r := range rows {
+		if i, ok := at[r.Code]; ok {
+			if dates[r.Market] > dates[unique[i].Market] {
+				unique[i] = r
+			}
+			continue
+		}
+		at[r.Code] = len(unique)
+		unique = append(unique, r)
+	}
+
+	for _, r := range unique {
 		w := windows[r.Market]
 		vr := ViewRow{Market: r.Market, Kind: r.Kind, Code: r.Code, Name: r.Name, Date: dates[r.Market],
 			PE: r.PE, PB: r.PB,
@@ -226,9 +240,10 @@ func buildView(st *Store, years int) (*View, error) {
 }
 
 // mergeDivs 合併計算結果表、權息明細與預告表，回傳每檔證券由舊到新的配息。
-// 預告表只取已經到除息日（不晚於該市場資料日期）的。
+// 預告表只取已經到除息日（不晚於該市場資料日期）的。計算結果表已經抓到那一天、卻沒有這一筆的不算：
+// 那是改期或取消的預告（程式沒開的期間從預告表消失，就會一直留在資料庫裡）。
 func mergeDivs(st *Store, results []Event, anns []Announce, details map[string]map[string]Detail,
-	dates map[string]string) map[string][]Div {
+	dates map[string]string, cov map[string]map[int]time.Time) map[string][]Div {
 	type key struct{ code, date string }
 	m := map[key]*Div{}
 	for _, e := range results {
@@ -253,7 +268,7 @@ func mergeDivs(st *Store, results []Event, anns []Announce, details map[string]m
 				x.Stock = stock
 			}
 			x.Cash, x.Mixed, x.Source = a.Cash, false, "兩者"
-		} else {
+		} else if through, ok := cov[a.Market][a.Date.Year()]; !ok || through.Before(a.Date) {
 			m[key{a.Code, d}] = &Div{Date: d, date: a.Date, Cash: a.Cash, Stock: stock, Market: a.Market, Source: "預告表"}
 		}
 	}

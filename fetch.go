@@ -40,6 +40,8 @@ var (
 	blockCooldown = 30 * time.Minute
 
 	errBlocked = errors.New("證交所的防爬蟲機制暫時封鎖了這台電腦的 IP，稍後會自動再試")
+	// errNotSent：還在封鎖冷卻中，請求根本沒有送出。訊息和 errBlocked 相同，errors.Is(err, errBlocked) 也成立。
+	errNotSent = fmt.Errorf("%w", errBlocked)
 )
 
 // Table 是證交所／櫃買中心網站 JSON 回應裡常見的表格格式。
@@ -474,7 +476,7 @@ func fetchBody(method, u string, body io.Reader, contentType string) ([]byte, er
 		return nil, err
 	}
 	if blocked(pu.Host) {
-		return nil, errBlocked
+		return nil, errNotSent
 	}
 	// 同一個主機的請求之間保持間隔：先預約時段再睡，等待時不佔住鎖，其他主機的請求不必跟著排隊。
 	hitMu.Lock()
@@ -486,7 +488,7 @@ func fetchBody(method, u string, body io.Reader, contentType string) ([]byte, er
 	hitMu.Unlock()
 	time.Sleep(time.Until(at))
 	if blocked(pu.Host) { // 排隊等待的時候，別的請求可能已經發現被封鎖了
-		return nil, errBlocked
+		return nil, errNotSent
 	}
 
 	req, err := http.NewRequest(method, u, body)

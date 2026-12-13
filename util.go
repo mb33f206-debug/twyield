@@ -95,6 +95,16 @@ func mustDay(s string) time.Time {
 }
 
 // stamp 是現在的台灣時間（RFC3339），寫進資料庫的時間戳記都用這個格式。
+// yearsBack 是 t 往前 n 年的同一天；那一年沒有 2/29 時用 2/28。
+// 滾動區間（近一年、近 n 年）都從這一天的隔天算起，總表和試算才會一致。
+func yearsBack(t time.Time, n int) time.Time {
+	s := t.AddDate(-n, 0, 0)
+	if s.Month() != t.Month() { // 2/29 往前一年，AddDate 會進位成 3/1
+		s = s.AddDate(0, 0, -s.Day())
+	}
+	return s
+}
+
 func stamp() string { return stampAt(time.Now()) }
 
 // stampAt 把 t 轉成跟 stamp 一樣的格式，跟資料庫裡的時間戳記比大小時用。

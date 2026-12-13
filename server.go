@@ -126,13 +126,11 @@ func (a *App) fillDetailBatch(limit int) (int, time.Duration) {
 	}
 	got, pause := 0, time.Duration(0)
 	for _, p := range list {
-		if blocked(twseHost) { // 每日更新被擋了：等冷卻結束，不要算在這一筆頭上
-			pause = blockCooldown
-			break
-		}
 		cash, stock, err := fetchDetail(p.Code, p.Date)
 		var ue *url.Error
 		switch {
+		case errors.Is(err, errNotSent): // 還在封鎖冷卻中（或排隊時每日更新被擋了），這一筆沒有送出，不算失敗：等冷卻結束
+			pause = blockCooldown
 		case errors.Is(err, errBlocked):
 			// 也算一次失敗：如果是這一筆的頁面本身有問題，試幾次就會換下一筆，不會一直卡在這裡
 			if err := a.st.SaveDetail(p, 0, 0, err); err != nil {
@@ -174,7 +172,7 @@ func (a *App) checkHost(h http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !ok[strings.ToLower(r.Host)] {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			http.Error(w, "禁止存取", http.StatusForbidden)
 			return
 		}
 		h.ServeHTTP(w, r)
@@ -206,7 +204,21 @@ func (a *App) routes() http.Handler {
 			writeJSON(w, map[string]any{"empty": true})
 			return
 		}
-		writeJSON(w, v)
+		v.encoded.once.Do(func() {
+			b, err := json.Marshal(v)
+			if err != nil {
+				log.Printf("輸出 JSON 失敗：%v", err)
+				return
+			}
+			v.encoded.json = append(b, '\n') // 跟 json.Encoder（writeJSON、網站匯出）的輸出完全相同
+		})
+		if v.encoded.json == nil {
+			http.Error(w, "輸出 JSON 失敗", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write(v.encoded.json)
 	})
 
 	mux.HandleFunc("GET /api/stock", func(w http.ResponseWriter, r *http.Request) {
@@ -234,18 +246,18 @@ func (a *App) routes() http.Handler {
 			http.Error(w, "還沒有資料", http.StatusNotFound)
 			return
 		}
-		o, err := planOpts(r.URL.Query(), v.PaidYears)
+		p, err := planResponse(v, r.URL.Query())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		writeJSON(w, buildPlan(v, o))
+		writeJSON(w, p)
 	})
 
 	// 自訂標頭讓別的網站無法用表單或 fetch 觸發更新（跨網站請求帶自訂標頭會被瀏覽器先擋下）。
 	mux.HandleFunc("POST /api/update", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Twyield") != "1" {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			http.Error(w, "禁止存取", http.StatusForbidden)
 			return
 		}
 		run, err := a.st.StartRun(time.Time{})

@@ -37,7 +37,7 @@ func TestAverageAllocationMatchesLP(t *testing.T) {
 				caps[i] = 0
 			}
 		}
-		want := allocateLP(pool, false, k, caps)
+		want := denseLP(pool, false, k, caps)
 		got := allocateAverage(pool, k, caps)
 		total := sum(got)
 		if (got == nil) != (want == nil) || !near(total, sum(want)) {

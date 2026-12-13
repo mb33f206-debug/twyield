@@ -42,6 +42,7 @@ type plannerDiv struct {
 
 type plannerDist struct {
 	Date     string   `json:"date"`
+	Pay      string   `json:"pay,omitempty"` // 發放日：每個月都要入帳時用來決定入帳月份
 	Mix      *DistMix `json:"mix,omitempty"`
 	Overseas bool     `json:"overseas,omitempty"`
 }
@@ -59,7 +60,7 @@ func writePlannerData(w io.Writer, v *View) error {
 			row.Divs[j] = plannerDiv{Date: d.Date, Cash: d.Cash, PreClose: d.PreClose, Mixed: d.Mixed, Stock: d.Stock}
 		}
 		for j, d := range r.dists {
-			row.Dists[j] = plannerDist{Date: d.Date, Mix: d.Mix, Overseas: d.Overseas}
+			row.Dists[j] = plannerDist{Date: d.Date, Pay: d.Pay, Mix: d.Mix, Overseas: d.Overseas}
 		}
 		data.Rows[i] = row
 	}
@@ -104,7 +105,7 @@ func readPlannerData(r io.Reader) (*View, error) {
 			}
 		}
 		for j, d := range row.Dists {
-			vr.dists[j] = ETFDist{Date: d.Date, Mix: d.Mix, Overseas: d.Overseas}
+			vr.dists[j] = ETFDist{Date: d.Date, Pay: d.Pay, Mix: d.Mix, Overseas: d.Overseas}
 		}
 		v.Rows[i] = vr
 	}

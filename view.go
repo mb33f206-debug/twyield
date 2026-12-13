@@ -3,6 +3,8 @@ package main
 // view.go — 桌面版與瀏覽器版存股規劃共用的市場資料與年度統計。
 
 import (
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -74,7 +76,7 @@ type ViewRow struct {
 	years  []YearStat        // 新到舊
 	divs   []Div             // 舊到新
 	byYear map[int]*YearStat // 每一年（依除息日）的現金配息合計，存規劃用
-	dists  []ETFDist         // ETF 每次配息的來源組成，舊到新
+	dists  []ETFDist         // ETF 每次配息的來源組成，依除息日由舊到新、不重複（dist 用二分搜尋）
 	mkts   []string          // 這一列有資料的市場（上櫃轉上市的會有兩個），算涵蓋年度用
 }
 
@@ -89,12 +91,27 @@ type View struct {
 	Coverage  []CoverageInfo    `json:"coverage"`
 	Rows      []ViewRow         `json:"rows"`
 
-	byCode   map[string]int
-	cov      map[string]map[int]time.Time
-	end      time.Time
-	dataYear map[string]int // 各市場資料日期的年份（Dates 解析一次存起來，covered 很常用）
-	planMu   sync.Mutex
-	planning *planCache // 只保留這份資料最近一次的篩選條件
+	byCode    map[string]int
+	cov       map[string]map[int]time.Time
+	end       time.Time
+	dataYear  map[string]int // 各市場資料日期的年份（Dates 解析一次存起來，covered 很常用）
+	planMu    sync.Mutex
+	planning  map[string]*planCache // 依 planKey 存篩選與配置結果，最多 planSlots 份
+	planOrder []string              // planning 的鍵，依最後用到的先後（滿了先拿掉最久沒用到的）
+	evals     struct {              // 每一列的試算結果，見 evaluated
+		key  evalOpts
+		rows []evaluation
+	}
+	encoded struct { // /api/view 的 JSON：View 建好後不會變，第一次請求時編碼一次
+		once sync.Once
+		json []byte
+	}
+}
+
+type evaluation struct {
+	done bool
+	c    Candidate
+	why  string
 }
 
 // covered 說明某市場某一年的資料是否完整：過去的年份要抓到 12/31；今年只要有抓過，之後的配息由預告表補上。
@@ -128,6 +145,23 @@ func (v *View) coversWindow(r *ViewRow, from, to time.Time) bool {
 		}
 	}
 	return v.coversYears(r, from.Year(), y-1)
+}
+
+// dist 回傳除息日是 date 的那一次 ETF 收益分配，沒有時回傳 nil。
+func (r *ViewRow) dist(date string) *ETFDist {
+	i, ok := slices.BinarySearchFunc(r.dists, date, func(d ETFDist, date string) int { return strings.Compare(d.Date, date) })
+	if !ok {
+		return nil
+	}
+	return &r.dists[i]
+}
+
+// mixOn 回傳除息日是 date 的那一次配息的來源組成；查不到或沒有揭露時回傳 nil。
+func (r *ViewRow) mixOn(date string) *DistMix {
+	if d := r.dist(date); d != nil {
+		return d.Mix
+	}
+	return nil
 }
 
 // CoverageInfo 說明每個市場的歷年資料抓了哪些年。

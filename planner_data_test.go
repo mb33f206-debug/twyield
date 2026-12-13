@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ func plannerTestView(t *testing.T) *View {
 	defer st.Close()
 	check(st.SaveSnapshot("2026-01-02", []Row{
 		{Code: "0010", Kind: "ETF", Market: twse.label, Close: 30.1, HasClose: true, Name: "月配測試"},
+		{Code: "0020", Kind: "ETF", Market: twse.label, Close: 20, HasClose: true, Name: "季配測試"},
 		{Code: "1000", Kind: "股票", Market: twse.label, Close: 28.3, HasClose: true, Name: "配股測試"},
 		{Code: "2000", Kind: "股票", Market: twse.label, Close: 52, HasClose: true, Name: "轉上市測試"},
 	}))
@@ -40,6 +42,13 @@ func plannerTestView(t *testing.T) *View {
 			events = append(events, Event{Code: "0010", Market: twse.label, Date: d, Cash: 0.15, PreClose: 29.9})
 			dists = append(dists, ETFDist{Code: "0010", Date: day(d), Amount: 0.15,
 				Mix: &DistMix{Dividend: 60, Interest: 5, Equalization: 20, Capital: 15}})
+		}
+		// 季配：月初除息、同一個月月底發放，入帳月份要用發放日（不是除息的下個月）。
+		for _, m := range []time.Month{time.March, time.June, time.September, time.December} {
+			d := date(m, 3)
+			events = append(events, Event{Code: "0020", Market: twse.label, Date: d, Cash: 0.3, PreClose: 20})
+			dists = append(dists, ETFDist{Code: "0020", Date: day(d), Pay: day(date(m, 28)), Amount: 0.3,
+				Mix: &DistMix{Dividend: 100}})
 		}
 		events = append(events, Event{Code: "1000", Market: twse.label, Date: date(4, 5), Cash: 2.1, PreClose: 30},
 			Event{Code: "1000", Market: twse.label, Date: date(8, 8), Stock: 0.05, PreClose: 27})
@@ -103,6 +112,11 @@ func TestPlannerDataRoundTrip(t *testing.T) {
 		want := buildPlan(v, o)
 		if want.Warn != "" || want.Capital <= 0 {
 			t.Fatalf("%s 沒有產生有效的本機試算結果：%s", query, want.Warn)
+		}
+		for _, c := range want.Candidates {
+			if c.Code == "0020" && !slices.Equal(c.Months, []int{3, 6, 9, 12}) {
+				t.Fatalf("%s：季配 ETF 的入帳月份應依發放日，得到 %v", query, c.Months)
+			}
 		}
 		if !reflect.DeepEqual(buildPlan(got, o), want) {
 			t.Fatalf("還原後試算結果與本機不符，條件為 %s", query)

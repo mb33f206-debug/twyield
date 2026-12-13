@@ -87,6 +87,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "-years 要介於 1 到 20")
 		os.Exit(2)
 	}
+	if *budget < 0 { // 負數會變成不限次數，一次送出所有缺的年度，容易被證交所封鎖
+		fmt.Fprintln(os.Stderr, "-twse 不能是負數")
+		os.Exit(2)
+	}
+	if cmd != "plan" && fs.NArg() > 0 { // 只有 plan 會讀後面的代號（要排除的標的）
+		fmt.Fprintf(os.Stderr, "看不懂的參數 %q：指令要寫在最前面，例如 twyield update -db 資料庫\n", fs.Arg(0))
+		os.Exit(2)
+	}
 
 	log.SetFlags(0)
 	if cmd == "seed" {

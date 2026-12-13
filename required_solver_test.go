@@ -67,3 +67,24 @@ func TestSolveRequiredAfterPruning(t *testing.T) {
 		t.Fatalf("刪除零頭後必選股配置錯誤：%v，%v", used, y)
 	}
 }
+
+// 必選股很大、目標很小時，單形法的係數差到百萬倍：固定的改進門檻會把捨入誤差當成還能改進，
+// 選進一欄卻找不到主元而誤判成湊不到（舊版每月 1 元、10 元時算不出來）。
+func TestAllocateLargeRequiredSmallTarget(t *testing.T) {
+	for _, monthly := range []float64{1, 10, 30, 1000} {
+		pool := []Candidate{
+			{Code: "A", Price: 500, Est: 2, lp: 2},
+			{Code: "B", Price: 10, Est: 3, lp: 3},
+			{Code: "C", Price: 10, Est: 4, lp: 4},
+		}
+		o := PlanOpts{Monthly: monthly, Required: map[string]int{"A": 1000}}
+		y := allocatePlan(pool, o, 3)
+		if y == nil {
+			t.Fatalf("每月 %v 元：應該湊得到", monthly)
+		}
+		p := roundPortfolio(pool, y, o, 3)
+		if len(p.Holdings) != 3 || p.Holdings[0].Shares < 1000 || p.Capital > 1500000*(1+1e-9) {
+			t.Fatalf("每月 %v 元：%.0f 元 %+v", monthly, p.Capital, p.Holdings)
+		}
+	}
+}

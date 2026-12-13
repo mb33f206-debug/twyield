@@ -43,12 +43,12 @@ func runPlanner(_ js.Value, args []js.Value) any {
 	if err != nil {
 		return `{"error":"無法解析存股規劃條件"}`
 	}
-	o, err := planOpts(q, plannerView.PaidYears)
+	p, err := planResponse(plannerView, q)
 	if err != nil {
 		b, _ := json.Marshal(map[string]string{"error": err.Error()})
 		return string(b)
 	}
-	b, err := json.Marshal(buildPlan(plannerView, o))
+	b, err := json.Marshal(p)
 	if err != nil {
 		return `{"error":"無法輸出存股規劃結果"}`
 	}

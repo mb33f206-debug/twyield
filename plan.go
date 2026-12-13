@@ -22,14 +22,19 @@ package main
 //
 // 二代健保補充保費：單次給付的股利所得、利息所得達 2 萬元，扣 2.11%。股票的現金股利全部算（配股以面額 10 元算），
 // ETF 只算股利所得和國內的利息所得（收益平準金、資本利得不算；只配海外所得的 ETF 不扣）。兩種處理方式：
-//   - 扣掉：假設每一筆都會被扣，用扣完的殖利率配置；實際上小筆的不會扣，領到的會比目標多一點
+//   - 扣掉：買得不多、壓得住（或只超過一點）的標的改成每一筆都壓在 2 萬以下、不扣保費（capSmall，比較省本金）；其他的假設每一筆都會被扣，
+//     用扣完的殖利率配置，保費算在那一筆入帳的月份；實際上小筆的不會扣，領到的會比目標多一點
 //   - 避開：限制每一檔的股數，讓每一筆要算補充保費的金額都不到 2 萬元（以最近一年的實際配息估算）
 //
-// 配置：依股價換成整數股，補足分散所需的股數，每檔最多占實際本金的 1/K。
+// 配置：先用線性規劃找出本金最少、每檔不超過 1/K 的金額（占比不到 1% 的零頭，拿掉後本金多不到 0.1% 就拿掉），
+// 再換成整數股（shares.go）：至少 K 檔，每一檔少買一股後（只買一股時就是這一股）不超過實際本金的 1/K。
+// 換候選池、壓 2 萬得到的幾個連續解都換成整數股，取本金最少的（連續解便宜，整數股不一定便宜）。
 //   平均每月：全年領的錢 ÷ 12 要達到目標
-//   每個月都要入帳：12 個月每個月預估入帳都要達到目標（入帳月份以除息月份的下一個月估算）
+//   每個月都要入帳：12 個月每個月預估入帳都要達到目標
+//     （入帳月份：ETF 用集保公布的發放日，股票以除息月份的下一個月估算）
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math"
@@ -57,7 +62,7 @@ type PlanOpts struct {
 	EveryMonth bool            `json:"everyMonth"`         // true：每個月都要入帳；false：全年平均每月
 	Years      int             `json:"years"`              // 1 看近 12 個月，3、5、10 看連續配息的完整年度
 	Kind       string          `json:"kind"`               // "" / "ETF" / "股票"
-	Spread     int             `json:"spread"`             // 至少分散幾檔（每一檔最多占 1/Spread）
+	Spread     int             `json:"spread"`             // 至少分散幾檔：每一檔少買一股後（只買一股時就是這一股）最多占 1/Spread
 	KeepLoss   bool            `json:"keepLoss"`           // 含息報酬是負的也列入
 	KeepUneven bool            `json:"keepUneven"`         // 配息忽高忽低的也列入
 	CountEq    bool            `json:"countEq"`            // 收益平準金也算收入
@@ -68,9 +73,10 @@ type PlanOpts struct {
 
 // payment 是最近一年的一次配息（每股）。
 type payment struct {
-	cash float64 // 現金（元）
-	subj float64 // 要算二代健保補充保費的部分（元）
-	raw  float64 // 同上，但沒有換算股票分割：壓 2 萬時用這個，大跌被誤認成分割時也壓得住
+	cash  float64 // 現金（元）
+	subj  float64 // 要算二代健保補充保費的部分（元）
+	raw   float64 // 同上，但沒有換算股票分割：壓 2 萬時用這個，大跌被誤認成分割時也壓得住
+	month int     // 入帳月份（0–11），補充保費在這個月扣；-1 表示平均分到 12 個月（多年模式的月配）
 }
 
 // Candidate 是一檔符合試算條件的標的。
@@ -95,20 +101,24 @@ type Candidate struct {
 	Overseas  bool        `json:"overseas,omitempty"` // ETF 只配海外所得，不扣二代健保
 	Taxable   float64     `json:"taxable"`            // 每配 1 元現金，有多少要算二代健保補充保費
 
-	pays []payment // 最近一年每一次配息
-	lp   float64   // 配置時用的殖利率（%）：選「扣掉補充保費」時已經先扣掉
+	pays      []payment   // 最近一年每一次配息
+	subjShare [12]float64 // 要算補充保費的部分在各月份入帳的比例
+	lp        float64     // 配置時用的殖利率（%）：選「扣掉補充保費」時已經先扣掉（壓在 2 萬以下的不扣）
+	premShift [12]float64 // 扣保費時，把 lp 依現金比例攤到各月的保費，移到實際扣保費的月份（見 setLP）
+	capped    bool        // 每一筆都壓在 2 萬以下：最多買 maxShares 股、不扣保費（避開補充保費時每一檔都是，扣保費時見 capSmall）
 }
 
 // Holding 是規劃結果裡的一檔。
 type Holding struct {
 	Candidate
-	Shares  int     `json:"shares"`
-	Cost    float64 `json:"cost"`
-	Weight  float64 `json:"weight"`  // 占本金 %
-	Annual  float64 `json:"annual"`  // 預估一年領多少（元，還沒扣補充保費）
-	Premium float64 `json:"premium"` // 預估一年被扣的二代健保補充保費（元）
-	MaxPay  float64 `json:"maxPay"`  // 預估單次最多入帳多少（元）
-	MaxSubj float64 `json:"maxSubj"` // 其中要算補充保費的部分（元），不到 2 萬就不扣
+	Shares  int         `json:"shares"`
+	Cost    float64     `json:"cost"`
+	Weight  float64     `json:"weight"`  // 占本金 %
+	Annual  float64     `json:"annual"`  // 預估一年領多少（元，還沒扣補充保費）
+	Premium float64     `json:"premium"` // 預估一年被扣的二代健保補充保費（元）
+	MaxPay  float64     `json:"maxPay"`  // 預估單次最多入帳多少（元）
+	MaxSubj float64     `json:"maxSubj"` // 其中要算補充保費的部分（元），不到 2 萬就不扣
+	ByMonth [12]float64 `json:"byMonth"` // 各月份預估入帳：保費從那一筆入帳的月份扣（網頁的月份圖逐檔列出）
 }
 
 type SpreadCost struct {
@@ -127,7 +137,7 @@ type portfolio struct {
 	Annual   float64     `json:"annual"`  // 預估一年領多少（還沒扣補充保費）
 	Premium  float64     `json:"premium"` // 預估一年被扣的補充保費
 	Net      float64     `json:"net"`     // 扣掉補充保費後一年領多少
-	ByMonth  [12]float64 `json:"byMonth"` // 各月份預估入帳（扣掉補充保費後）
+	ByMonth  [12]float64 `json:"byMonth"` // 各月份預估入帳（補充保費從那一筆入帳的月份扣）
 	Yield    float64     `json:"yield"`   // 整個組合的試算殖利率（%）
 }
 
@@ -139,7 +149,8 @@ type Plan struct {
 	ToYear        int           `json:"toYear,omitempty"`
 	Compare       []SpreadCost  `json:"compare"`
 	AutoCapital   float64       `json:"autoCapital,omitempty"` // 相同條件下，取消所有必選股的試算本金
-	Candidates    []Candidate   `json:"candidates"`            // 全部符合條件的，試算殖利率高到低
+	Candidates    []Candidate   `json:"candidates"`            // 全部符合條件的，試算殖利率高到低（網頁用的 planResponse 只留前幾檔）
+	Matched       int           `json:"matched,omitempty"`     // 符合條件的檔數（planResponse 截短 Candidates 前記下）
 	Excluded      []Candidate   `json:"excluded"`              // 使用者排除的
 	Reasons       []ReasonCount `json:"reasons"`               // 不符合條件的原因與檔數
 	PendingDetail int           `json:"pendingDetail"`         // 等「權息」明細補抓才能判斷的檔數
@@ -175,14 +186,19 @@ func planCandidates(cands []Candidate, o PlanOpts, size int) []Candidate {
 	if !o.EveryMonth {
 		return pool
 	}
-	idx := make([]int, len(cands))
+	payers := make([]int, 0, len(cands))
 	for m := 0; m < 12; m++ {
-		copy(idx, order)
-		sort.SliceStable(idx, func(a, b int) bool {
-			return cands[idx[a]].lp*cands[idx[a]].Share[m] > cands[idx[b]].lp*cands[idx[b]].Share[m]
+		payers = payers[:0] // 只排這個月有入帳的，不必每個月都把全部候選排一次
+		for _, i := range order {
+			if cands[i].monthRate(m, true) > 0 {
+				payers = append(payers, i)
+			}
+		}
+		slices.SortStableFunc(payers, func(a, b int) int {
+			return cmp.Compare(cands[b].monthRate(m, true), cands[a].monthRate(m, true))
 		})
-		for _, i := range idx[:min(15, len(idx))] {
-			if c := cands[i]; c.Share[m] > 0 && !in[c.Code] {
+		for _, i := range payers[:min(15, len(payers))] {
+			if c := cands[i]; !in[c.Code] {
 				in[c.Code] = true
 				pool = append(pool, c)
 			}
@@ -191,25 +207,197 @@ func planCandidates(cands []Candidate, o PlanOpts, size int) []Candidate {
 	return pool
 }
 
-// planCache 只存篩選結果及每個分散檔數的一份連續解，股數與實領金額每次依目標重算。
+// addSteadyPayers 在每個月都要入帳時，再加上入帳最少的那個月也領最多的前 15 檔（池裡還沒有的）：
+// 月配的每個月都只入帳一點，單看任何一個月都排不進前 15 名，分散檔數多時卻常常是補齊各月份最便宜的選擇。
+// 回傳新的切片，不改動 pool。
+func addSteadyPayers(pool, cands []Candidate, o PlanOpts) []Candidate {
+	if !o.EveryMonth || len(pool) >= len(cands) {
+		return pool
+	}
+	least := make([]float64, len(cands))
+	for i := range cands {
+		least[i] = math.Inf(1)
+		for m := range 12 {
+			least[i] = min(least[i], cands[i].monthRate(m, true))
+		}
+	}
+	in := make(map[string]bool, len(pool))
+	for _, c := range pool {
+		in[c.Code] = true
+	}
+	idx := yieldOrder(cands)
+	slices.SortStableFunc(idx, func(a, b int) int { return cmp.Compare(least[b], least[a]) })
+	out := slices.Clip(pool)
+	for _, i := range idx[:min(15, len(idx))] {
+		if least[i] > 0 && !in[cands[i].Code] {
+			out = append(out, cands[i])
+		}
+	}
+	return out
+}
+
+// planCache 存一組設定的篩選結果、每個分散檔數的連續解，以及依分散檔數和月領目標存的 allocation 和整數股結果。
 type planCache struct {
 	base      Plan
 	pool      []Candidate
-	solutions map[int]solution
+	narrow    []Candidate           // 還沒加 addSteadyPayers 的候選池
+	solutions map[int]choices       // 依分散檔數存的連續解（扣保費時沒有個別上限，跟月領目標無關，見 scaleFree）
+	targets   map[targetKey]choices // allocation 的結果（capSmall 和避開保費的股數上限都跟月領目標有關）
+	rounds    map[targetKey]rounding
 }
 
+// planSlots 是同一份 View 最多留幾組設定的快取：來回切換設定、算 AutoCapital（取消必選）時都不必重算。
+// 滿了就拿掉最久沒用到的那一份（v.planOrder），這次請求用到的不會被自己算 AutoCapital 時擠掉。
+const planSlots = 8
+
+// targetSlots 是每份設定大約留幾組依月領目標算的結果（分散檔數 × 月領目標，見 remember）：一次請求最多用到
+// 6 個分散檔數（自己和比較表），所以大約是最近三個月領目標，改分散檔數、改回這幾個目標都不必重算。
+const targetSlots = 18
+
+type targetKey struct {
+	k       int
+	monthly float64
+}
+
+// rounding 是 rounded 的結果：整數股組合和它用的候選池大小。
+type rounding struct {
+	p    portfolio
+	pool int
+}
+
+// remember 存進依分散檔數和月領目標的快取。滿了 targetSlots 組就拿掉其他月領目標的、同一個目標的留著：
+// 這次請求剛算好的分散檔數不會被自己後面的比較表擠掉（分散檔數最多 30，同一個目標最多也只有 30 組）。
+func remember[V any](m map[targetKey]V, key targetKey, v V) {
+	if len(m) >= targetSlots {
+		maps.DeleteFunc(m, func(k targetKey, _ V) bool { return k.monthly != key.monthly })
+	}
+	m[key] = v
+}
+
+// solution 是一個連續解（金額以「每月目標 1 元」為單位）。
 type solution struct {
-	monthly  float64
-	poolSize int
-	used     []Candidate
-	amounts  []float64
+	pool    []Candidate // 從哪個候選池解出來的
+	used    []Candidate
+	amounts []float64 // 湊不到時是 nil
 }
 
-func (cache *planCache) matches(o PlanOpts) bool {
-	f := cache.base.PlanOpts
-	return f.Years == o.Years && f.Kind == o.Kind && f.NHI == o.NHI && f.EveryMonth == o.EveryMonth &&
-		f.KeepLoss == o.KeepLoss && f.KeepUneven == o.KeepUneven && f.CountEq == o.CountEq &&
-		maps.Equal(f.Exclude, o.Exclude) && maps.Equal(f.Required, o.Required)
+// choices 是分散 k 檔時要比較的連續解：第一個是連續解本金最少的（都湊不到時只有它，buildPlan 用它說明原因），
+// 其他的（另一個候選池、壓 2 萬之前的解）換成整數股時也要比，見 rounded。
+type choices struct {
+	monthly float64 // 算的時候的月領目標（scaleFree 時其他目標也能用）
+	list    []solution
+}
+
+// add 把湊得出來的 s 加進去：連續解比第一個便宜（first 時一樣也算）就排到最前面，原本的留著換整數股時比。
+func (c *choices) add(s solution, first bool) {
+	switch {
+	case s.amounts == nil:
+	case len(c.list) == 0 || c.list[0].amounts == nil:
+		c.list = []solution{s}
+	case sum(s.amounts) < sum(c.list[0].amounts) || first && sum(s.amounts) == sum(c.list[0].amounts):
+		c.list = append([]solution{s}, c.list...)
+	default:
+		c.list = append(c.list, s)
+	}
+}
+
+// planKey 是篩選和配置結果所依據的設定：只有 Monthly（連續解可縮放，見 scaleFree）和 Spread（解依分散檔數分開存）不算。
+// 新增的設定預設就會算進去，忘了處理只是多算一次，不會拿到別的設定的結果。
+// %#v 會依 key 排序印出 map，代號也會加上引號，不同的設定不會印成一樣。
+func (o PlanOpts) planKey() string {
+	o.Monthly, o.Spread = 0, 0
+	if len(o.Exclude) == 0 {
+		o.Exclude = nil
+	}
+	if len(o.Required) == 0 {
+		o.Required = nil
+	}
+	return fmt.Sprintf("%#v", o)
+}
+
+// scaleFree：沒有以元計的個別上下限（避開補充保費的股數上限、必選股的最低股數）時，
+// 連續解（以「每月目標 1 元」為單位）跟月領目標無關，改目標只要等比例縮放。
+func (o PlanOpts) scaleFree() bool {
+	return o.NHI != nhiAvoid && len(o.Required) == 0
+}
+
+// payable 判斷候選池是不是每一期都有會配息的標的：每個月都要入帳時看 12 個月，否則看全年。
+// 不限股數時，只要每一期都有人配，各檔等額買夠多就一定湊得出來；所以這時候湊不出來，一定是股數上限造成的。
+func payable(pool []Candidate, everyMonth bool) bool {
+	for m := range periods(everyMonth) {
+		if !slices.ContainsFunc(pool, func(c Candidate) bool { return c.monthRate(m, everyMonth) > 0 }) {
+			return false
+		}
+	}
+	return true
+}
+
+// planFor 回傳這組設定的快取，沒有時篩選一次；滿了 planSlots 份就拿掉最久沒用到的。呼叫端要持有 v.planMu。
+func (v *View) planFor(o PlanOpts) *planCache {
+	key := o.planKey()
+	if cache := v.planning[key]; cache != nil {
+		if i := slices.Index(v.planOrder, key); i >= 0 {
+			v.planOrder = append(slices.Delete(v.planOrder, i, i+1), key) // 用到的移到最後
+		}
+		return cache
+	}
+	if v.planning == nil {
+		v.planning, v.planOrder = make(map[string]*planCache, planSlots), nil
+	}
+	if len(v.planning) >= planSlots && len(v.planOrder) > 0 {
+		delete(v.planning, v.planOrder[0])
+		v.planOrder = v.planOrder[1:]
+	}
+	cache := screenCandidates(v, o)
+	v.planning[key] = cache
+	v.planOrder = append(v.planOrder, key)
+	return cache
+}
+
+// evalOpts 是逐檔試算（evalCandidate）只看的兩項設定，也是試算結果的快取鍵（見 evaluated）。
+// 其他設定（類型、入帳方式、補充保費、排除、必選、篩選勾選）改變時不必重算每一檔，只要重新過濾。
+type evalOpts struct {
+	Years   int
+	CountEq bool
+}
+
+// evaluated 回傳第 i 列的試算結果：同一組 evalOpts 只算一次，配置用殖利率再依補充保費的處理方式算。
+func (v *View) evaluated(i int, o PlanOpts) (Candidate, string) {
+	e := &v.evals
+	if key := (evalOpts{o.Years, o.CountEq}); e.rows == nil || e.key != key {
+		e.key, e.rows = key, make([]evaluation, len(v.Rows))
+	}
+	x := &e.rows[i]
+	if !x.done {
+		x.c, x.why = evalCandidate(v, &v.Rows[i], e.key)
+		x.done = true
+	}
+	c := x.c
+	c.setLP(o.NHI)
+	return c, x.why
+}
+
+// setLP 算配置用的殖利率：選「扣掉補充保費」時先扣掉（保費跟 holding 一樣用最近一年實際配息估，假設每一筆都要扣）。
+// lp × Share 會把保費依現金比例攤到各月；各筆要算保費的比例不同時（例如 ETF 有一次全是股利、其他是資本利得，
+// 或有一次另外配股），premShift 把它移到實際扣保費的月份，每個月都要入帳時那個月才不會不夠。
+// nhi 是 nhiAvoid 時改成每一筆都壓在 2 萬以下（capped），不必扣保費。
+func (c *Candidate) setLP(nhi string) {
+	c.lp, c.premShift, c.capped = c.Est, [12]float64{}, nhi == nhiAvoid
+	if c.capped {
+		return
+	}
+	prem := nhiRate * c.Taxable * c.CurYield
+	c.lp = c.Est - prem
+	var shift [12]float64
+	moved := false
+	for m := range shift {
+		d := c.Share[m] - c.subjShare[m]
+		shift[m] = prem / 100 * d
+		moved = moved || math.Abs(d) > 1e-9
+	}
+	if moved {
+		c.premShift = shift
+	}
 }
 
 func screenCandidates(v *View, o PlanOpts) *planCache {
@@ -234,7 +422,7 @@ func screenCandidates(v *View, o PlanOpts) *planCache {
 			continue
 		}
 		p.Total++
-		c, why := evalCandidate(v, r, o)
+		c, why := v.evaluated(i, o)
 		switch {
 		case why != "":
 		case o.Years != 1 && !o.KeepUneven && c.MinYield < c.MedYield/2:
@@ -272,7 +460,7 @@ func screenCandidates(v *View, o PlanOpts) *planCache {
 		a, b := p.Reasons[i], p.Reasons[j]
 		return a.N > b.N || a.N == b.N && a.Reason < b.Reason
 	})
-	sort.SliceStable(p.Candidates, func(i, j int) bool { return p.Candidates[i].Est > p.Candidates[j].Est })
+	p.Candidates = byEst(p.Candidates)
 
 	if len(blocked) > 0 {
 		var messages []string
@@ -284,33 +472,166 @@ func screenCandidates(v *View, o PlanOpts) *planCache {
 	return newPlanCache(p)
 }
 
-func newPlanCache(p Plan) *planCache {
-	return &planCache{base: p, pool: planCandidates(p.Candidates, p.PlanOpts, planPool), solutions: make(map[int]solution)}
+// byEst 依試算殖利率由高到低排列，同值保留原本的順序。
+// Candidate 有三百多位元組，直接排序會一直搬動整個結構：先排索引，再依序複製一次。
+func byEst(cands []Candidate) []Candidate {
+	if len(cands) < 2 {
+		return cands
+	}
+	order := make([]int, len(cands))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(i, j int) int { return cmp.Compare(cands[j].Est, cands[i].Est) })
+	sorted := make([]Candidate, len(cands))
+	for k, i := range order {
+		sorted[k] = cands[i]
+	}
+	return sorted
 }
 
-func (cache *planCache) allocation(o PlanOpts, k int) solution {
-	// 每檔的金額上限或最低股數是固定的，改月領目標就不能等比例縮放。
-	if s, ok := cache.solutions[k]; ok && (s.monthly == o.Monthly || o.NHI != nhiAvoid && len(o.Required) == 0) {
-		return s
+func newPlanCache(p Plan) *planCache {
+	narrow := planCandidates(p.Candidates, p.PlanOpts, planPool)
+	return &planCache{base: p, pool: addSteadyPayers(narrow, p.Candidates, p.PlanOpts), narrow: narrow,
+		solutions: make(map[int]choices), targets: make(map[targetKey]choices), rounds: make(map[targetKey]rounding)}
+}
+
+// allocation 是分散 k 檔時要比較的連續解，依分散檔數和月領目標存起來（避開保費時 solutions 每個分散檔數只留一個目標，
+// 改回之前的目標靠這裡才不必重解）。扣保費時每一個都再用 capSmall 把壓得住的改成壓在 2 萬以下，
+// 原本的和中間每一步也留著（連續解便宜，整數股不一定便宜）。
+func (cache *planCache) allocation(o PlanOpts, k int) choices {
+	key := targetKey{k, o.Monthly}
+	if got, ok := cache.targets[key]; ok {
+		return got
 	}
-	pool := cache.pool
-	used, y := solve(pool, o, k)
-	if y == nil && o.NHI == nhiAvoid && len(pool) < len(cache.base.Candidates) {
-		pool = planCandidates(cache.base.Candidates, o, 3*planPool)
-		used, y = solve(pool, o, k)
+	c := cache.solved(o, k)
+	if o.NHI != nhiAvoid && c.list[0].amounts != nil {
+		out := choices{monthly: o.Monthly, list: slices.Clone(c.list)}
+		for _, s := range c.list {
+			for _, t := range capSmall(s, o, k) {
+				out.add(t, false)
+			}
+		}
+		c = out
 	}
-	s := solution{monthly: o.Monthly, poolSize: len(pool), used: used, amounts: y}
-	cache.solutions[k] = s
-	return s
+	remember(cache.targets, key, c)
+	return c
+}
+
+func (cache *planCache) solved(o PlanOpts, k int) choices {
+	if c, ok := cache.solutions[k]; ok && (c.monthly == o.Monthly || o.scaleFree()) {
+		return c
+	}
+	solveIn := func(pool []Candidate) solution {
+		used, y := solve(pool, o, k)
+		return solution{pool: pool, used: used, amounts: y}
+	}
+	c := choices{monthly: o.Monthly, list: []solution{solveIn(cache.pool)}}
+	// 加進月配的標的後，線性規劃可能換到另一個解，拿掉零頭（最多多 0.1%）後反而比原本的池子貴：這時也解原本的池子。
+	if s := c.list[0]; s.amounts != nil && len(s.used) < len(s.pool) && len(cache.narrow) < len(s.pool) && usesOutside(s.used, s.amounts, cache.narrow) {
+		c.add(solveIn(cache.narrow), true)
+	}
+	// 避開補充保費時每檔都有股數上限，目標一高就得分散到很多檔：湊不到就改從三倍大的候選池挑，還是湊不到才用全部候選。
+	// 每個月都要入帳時，用掉候選池一半以上的標的也重挑（池子多半不夠，只好塞進收入率差的）；
+	// 只看平均時池子本來就是殖利率最高的那些，不必重挑。
+	all := cache.base.Candidates
+	if s := c.list[0]; o.NHI == nhiAvoid && len(s.pool) < len(all) && (s.amounts == nil || o.EveryMonth && 2*holdings(s.amounts) > len(s.pool)) {
+		bigger := solveIn(addSteadyPayers(planCandidates(all, o, 3*planPool), all, o))
+		c.add(bigger, false)
+		if c.list[0].amounts == nil {
+			if len(bigger.pool) < len(all) { // 候選不到三倍大時已經是全部，不必再解一次
+				bigger = solveIn(all)
+			}
+			c.list = []solution{bigger}
+		}
+	}
+	cache.solutions[k] = c
+	return c
+}
+
+// capSmall 用在扣保費時：解出來投入金額壓得住 2 萬的標的（包括沒買的），改成每一筆都壓在 2 萬以下
+// （最多買 maxShares 股、不扣保費，收入率比較高）再解一次；原本的解照樣可行，所以連續解不會更貴
+// （拿掉零頭最多多 0.1%，所以還是要比），又有新的壓得住、解出來也比較便宜就重複。沒有新的、或解出來沒有比較便宜時，
+// 再試只超過上限一點、壓到上限後一年領的不比現在少的（解不一定更便宜），採用了就再回頭找壓得住的。
+// 目標不高時多半全部都壓得住，目標高時大的那幾檔扣保費、其他壓在 2 萬以下。最後還有超過 2 萬的，再試全部都壓：
+// 收入率最高的那檔壓到上限、不足的用別檔補，有時候比它扣保費買滿便宜。
+// 一股的配息就超過 2 萬的（maxShares 是 0）和必選股數超過上限的（壓了一定湊不到）不壓，不用算保費的（-1）不必壓。
+// 回傳每一次變便宜的連續解（只便宜浮點誤差的也算），和沒有變便宜、但最多只貴 0.1%（pruneTolerance）的：
+// 連續解差不多時，換成整數股哪個便宜不一定，所以每一個都要比。
+func capSmall(s solution, o PlanOpts, k int) []solution {
+	capped := make(map[string]bool, len(s.pool))
+	var steps []solution
+	// try 把 fits 的標的也改成壓在 2 萬以下再解一次，連續解變便宜才採用。沒採用的不還原：之後的 near、under
+	// 和最後全部都壓的那一步都當成已經壓了（跟還原比，結果幾乎都一樣）。
+	try := func(fits func(c *Candidate, amount float64, n int) bool) bool {
+		amount := make(map[string]float64, len(s.used))
+		for i, c := range s.used {
+			amount[c.Code] = s.amounts[i]
+		}
+		mix := slices.Clone(s.pool)
+		grew := false
+		for i := range mix {
+			c := &mix[i]
+			if n := c.maxShares(); !capped[c.Code] && n > 0 && o.Required[c.Code] <= n && fits(c, amount[c.Code], n) {
+				capped[c.Code], grew = true, true
+			}
+			if capped[c.Code] {
+				c.setLP(nhiAvoid)
+			}
+		}
+		if !grew {
+			return false
+		}
+		used, y := solve(mix, o, k)
+		if y == nil || sum(y) > sum(s.amounts)*(1+pruneTolerance) {
+			return false
+		}
+		// 一樣便宜或只貴一點的不採用，但也換整數股比：near 之後全部都壓常常一樣便宜，整數股卻比較便宜
+		next := solution{pool: s.pool, used: used, amounts: y}
+		steps = append(steps, next)
+		if sum(y) >= sum(s.amounts) {
+			return false
+		}
+		s = next
+		return true
+	}
+	under := func(c *Candidate, a float64, n int) bool { return a <= float64(n)*c.Price/o.Monthly }
+	// 稍微超過的：壓到上限、不扣保費後，這一檔一年領的不比現在少
+	near := func(c *Candidate, a float64, n int) bool {
+		limit := float64(n) * c.Price / o.Monthly
+		return a > limit && a*c.lp <= limit*c.Est
+	}
+	for try(under) || try(near) {
+	}
+	try(func(*Candidate, float64, int) bool { return true })
+	return steps
+}
+
+// rounded 是分散 k 檔時的整數股組合和它用的候選池大小；湊不出來時本金是 0。
+// allocation 留下的每一個連續解都換成整數股，取本金最少的：目標很低、每檔只買幾股時，
+// 連續解便宜一點的反而可能貴很多。本金一樣時用前面的。結果依分散檔數和月領目標存起來，
+// 回傳的 Holdings 是複本（buildPlan 會填占比、重新排序）。
+func (cache *planCache) rounded(o PlanOpts, k int) (portfolio, int) {
+	key := targetKey{k, o.Monthly}
+	r, ok := cache.rounds[key]
+	if !ok {
+		for i, s := range cache.allocation(o, k).list {
+			p := roundPortfolio(s.used, s.amounts, o, k)
+			if i == 0 || len(p.Holdings) > 0 && (len(r.p.Holdings) == 0 || p.Capital < r.p.Capital) {
+				r = rounding{p, len(s.pool)}
+			}
+		}
+		remember(cache.rounds, key, r)
+	}
+	p := r.p
+	p.Holdings = slices.Clone(p.Holdings)
+	return p, r.pool
 }
 
 func buildPlan(v *View, o PlanOpts) *Plan {
 	v.planMu.Lock()
 	defer v.planMu.Unlock()
-	if v.planning == nil || !v.planning.matches(o) {
-		v.planning = screenCandidates(v, o)
-	}
-	cache := v.planning
+	cache := v.planFor(o)
 	p := cache.base
 	p.PlanOpts = o
 	p.Pool = len(cache.pool)
@@ -326,13 +647,11 @@ func buildPlan(v *View, o PlanOpts) *Plan {
 		p.Warn = fmt.Sprintf("符合條件的只有 %d 檔，無法分散到 %d 檔。請降低分散檔數或放寬篩選條件。", len(cache.pool), k)
 		return &p
 	}
-	s := cache.allocation(o, k)
-	p.Pool = s.poolSize
+	s := cache.allocation(o, k).list[0]
+	p.Pool = len(s.pool)
 	if s.amounts == nil {
-		withoutCap := o
-		withoutCap.NHI = nhiDeduct
 		switch {
-		case o.NHI == nhiAvoid && allocatePlan(s.used, withoutCap, k) != nil:
+		case o.NHI == nhiAvoid && payable(s.used, o.EveryMonth):
 			p.Warn = fmt.Sprintf("每筆壓在 2 萬以下時，無法同時達到每月 %.0f 元和持股條件。請調低目標、減少必選股數或改選「扣掉補充保費」。", o.Monthly)
 		case o.EveryMonth:
 			p.Warn = "這些標的湊不出每個月都有入帳的組合，改用「平均每月」試試"
@@ -341,7 +660,7 @@ func buildPlan(v *View, o PlanOpts) *Plan {
 		}
 		return &p
 	}
-	p.portfolio = roundPortfolio(s.used, s.amounts, o, k)
+	p.portfolio, p.Pool = cache.rounded(o, k)
 	if len(p.Holdings) == 0 {
 		p.Warn = "換算成整數股後，找不到同時滿足入帳目標和分散上限的組合。請調整分散檔數或放寬篩選條件。"
 		return &p
@@ -352,12 +671,11 @@ func buildPlan(v *View, o PlanOpts) *Plan {
 	sort.Slice(p.Holdings, func(i, j int) bool { return p.Holdings[i].Cost > p.Holdings[j].Cost })
 	p.Yield = p.Annual / p.Capital * 100
 	if len(o.Required) > 0 {
-		// 取消必選後重建一般候選池，讓比較基準和手動解除全部必選時相同。
-		auto := cache.base
+		// 取消必選後用一般候選池，讓比較基準和手動解除全部必選時相同。
+		auto := o
 		auto.Required = nil
-		auto.Monthly = o.Monthly
-		base := newPlanCache(auto).allocation(auto.PlanOpts, k)
-		p.AutoCapital = roundPortfolio(base.used, base.amounts, auto.PlanOpts, k).Capital
+		other, _ := v.planFor(auto).rounded(auto, k)
+		p.AutoCapital = other.Capital
 	}
 
 	// 比較表和明細都用實際股數計算本金。
@@ -366,8 +684,7 @@ func buildPlan(v *View, o PlanOpts) *Plan {
 		if n == k || n > len(cache.pool) {
 			continue
 		}
-		alternative := cache.allocation(o, n)
-		if other := roundPortfolio(alternative.used, alternative.amounts, o, n); other.Capital > 0 {
+		if other, _ := cache.rounded(o, n); other.Capital > 0 {
 			p.Compare = append(p.Compare, SpreadCost{n, other.Capital})
 		}
 	}
@@ -379,14 +696,25 @@ func buildPlan(v *View, o PlanOpts) *Plan {
 func holding(c Candidate, shares int) Holding {
 	h := Holding{Candidate: c, Shares: shares, Cost: float64(shares) * c.Price}
 	h.Annual = h.Cost * c.Est / 100
-	// 每次入帳和補充保費用最近一年實際的配息算（年領用保守估計，保費寧可多估）
+	for m, s := range c.Share {
+		h.ByMonth[m] = h.Annual * s
+	}
+	// 每次入帳和補充保費用最近一年實際的配息算（年領用保守估計，保費寧可多估）；保費從那一筆入帳的月份扣
 	n := float64(shares)
 	for _, p := range c.pays {
 		h.MaxPay = max(h.MaxPay, n*p.cash)
 		subj := n * p.subj
 		h.MaxSubj = max(h.MaxSubj, subj)
 		if subj >= nhiThreshold {
-			h.Premium += subj * nhiRate
+			fee := subj * nhiRate
+			h.Premium += fee
+			if p.month < 0 {
+				for m := range h.ByMonth {
+					h.ByMonth[m] -= fee / 12
+				}
+			} else {
+				h.ByMonth[p.month] -= fee
+			}
 		}
 	}
 	return h
@@ -401,17 +729,28 @@ func (c Candidate) maxShares() int {
 	if m <= 0 {
 		return -1
 	}
-	return int(math.Ceil(nhiThreshold/m)) - 1
+	// 跟 holding() 用同樣的浮點乘法判斷：m 剛好是 2 萬的 n 分之一時，ceil 算出的 n 乘回去會等於 2 萬
+	n := int(math.Ceil(nhiThreshold/m)) - 1
+	for n > 0 && float64(n)*m >= nhiThreshold {
+		n--
+	}
+	return n
 }
 
-// capsFor 是選「避開補充保費」時每一檔最多能投入多少（以「每月目標 1 元」為單位），其他情況回傳 nil（不限）。
+// underCap：這一檔每一筆都要壓在 2 萬以下。避開補充保費時每一檔都是，扣保費時看 capSmall 有沒有把它改成壓 2 萬。
+func (c *Candidate) underCap(o PlanOpts) bool {
+	return c.capped || o.NHI == nhiAvoid
+}
+
+// capsFor 是每一檔最多能投入多少（以「每月目標 1 元」為單位）：壓在 2 萬以下的（underCap）以 maxShares 為限，
+// 其他不限（無限大）；沒有一檔壓 2 萬時回傳 nil。
 func capsFor(pool []Candidate, o PlanOpts) []float64 {
-	if o.NHI != nhiAvoid {
+	if !slices.ContainsFunc(pool, func(c Candidate) bool { return c.underCap(o) }) {
 		return nil
 	}
 	caps := make([]float64, len(pool))
 	for j, c := range pool {
-		if n := c.maxShares(); n < 0 {
+		if n := c.maxShares(); !c.underCap(o) || n < 0 {
 			caps[j] = math.Inf(1)
 		} else {
 			caps[j] = float64(n) * c.Price / o.Monthly
@@ -421,7 +760,7 @@ func capsFor(pool []Candidate, o PlanOpts) []float64 {
 }
 
 // checkHistory 只供多年模式使用。回傳最高的年度殖利率與平準金占比，供提示使用。
-func (c *Candidate) checkHistory(v *View, r *ViewRow, o PlanOpts, mix map[string]*DistMix) (maxYield, maxEq float64, why string) {
+func (c *Candidate) checkHistory(v *View, r *ViewRow, o evalOpts) (maxYield, maxEq float64, why string) {
 	lastY := v.end.Year() - 1
 	firstY := lastY - o.Years + 1
 	if !v.coversYears(r, firstY, lastY) {
@@ -430,9 +769,9 @@ func (c *Candidate) checkHistory(v *View, r *ViewRow, o PlanOpts, mix map[string
 
 	// 投信有揭露組成時，預設從每一年的殖利率扣掉收益平準金。
 	eqCash, eqYield := map[int]float64{}, map[int]float64{}
-	if len(mix) > 0 {
+	if len(r.dists) > 0 {
 		for _, d := range r.divs {
-			if m := mix[d.Date]; m != nil && d.Cash > 0 {
+			if m := r.mixOn(d.Date); m != nil && d.Cash > 0 {
 				y := d.date.Year()
 				eqCash[y] += d.Cash * m.Equalization / 100
 				// 每筆除息前股價不同，平準金的殖利率也要逐筆計算。
@@ -477,16 +816,20 @@ func (c *Candidate) checkHistory(v *View, r *ViewRow, o PlanOpts, mix map[string
 }
 
 // planDividends 同時挑出試算用的現金股利與只配股的補充保費項目。
-// 近一年模式保留期間內每一筆，多年模式則以近三年的配息頻率推算一年筆數。
+// 近一年模式保留期間內每一筆，多年模式則以最近幾次的配息頻率推算一年筆數。
 func (r *ViewRow) planDividends(cutoff, end time.Time, oneYear bool) (recent []Div, stockOnly []payment, freq int) {
 	freqFrom := end.AddDate(-3, 0, 0)
-	var dates []time.Time
+	var dates, stockDates []time.Time
 	for _, d := range r.divs {
 		if d.date.After(end) {
 			continue
 		}
-		if !oneYear && d.Cash > 0 && d.date.After(freqFrom) {
-			dates = append(dates, d.date)
+		if !oneYear && d.date.After(freqFrom) {
+			if d.Cash > 0 {
+				dates = append(dates, d.date)
+			} else if d.Stock > 0 {
+				stockDates = append(stockDates, d.date)
+			}
 		}
 		if !d.date.After(cutoff) {
 			continue
@@ -496,7 +839,7 @@ func (r *ViewRow) planDividends(cutoff, end time.Time, oneYear bool) (recent []D
 			recent = append(recent, d)
 		case d.Stock > 0:
 			s := parValue * d.Stock
-			stockOnly = append(stockOnly, payment{subj: s, raw: s})
+			stockOnly = append(stockOnly, payment{subj: s, raw: s, month: r.payMonth(d)})
 		}
 	}
 	if oneYear {
@@ -507,12 +850,13 @@ func (r *ViewRow) planDividends(cutoff, end time.Time, oneYear bool) (recent []D
 		recent = append(recent, Div{Date: r.Next.Date, Cash: r.Next.Cash, Stock: r.Next.Stock, date: nd})
 		dates = append(dates, nd)
 	}
+	// 只配股（另一天除權）的通常一年一次，用它自己的頻率挑，不跟著現金股利的筆數，才不會一年算兩次。
 	freq = payFreq(dates)
-	return recent[max(0, len(recent)-freq):], stockOnly[max(0, len(stockOnly)-freq):], freq
+	return recent[max(0, len(recent)-freq):], stockOnly[max(0, len(stockOnly)-payFreq(stockDates)):], freq
 }
 
 // evalCandidate 依選定的配息期間試算一檔標的，不符合時回傳原因。
-func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
+func evalCandidate(v *View, r *ViewRow, o evalOpts) (Candidate, string) {
 	c := Candidate{Code: r.Code, Name: r.Name, Market: r.Market, Kind: r.Kind}
 	if r.Close == nil || *r.Close <= 0 {
 		return c, "沒有收盤價"
@@ -525,10 +869,7 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 		if t := mustDay(r.Date); !t.IsZero() {
 			end = t
 		}
-		cutoff = end.AddDate(-1, 0, 0)
-		if cutoff.Month() != end.Month() { // 2/29 往前一年，從去年 3/1 開始計入。
-			cutoff = cutoff.AddDate(0, 0, -1)
-		}
+		cutoff = yearsBack(end, 1)
 		if !v.coversWindow(r, cutoff.AddDate(0, 0, 1), end) {
 			return c, "近一年資料還沒抓齊"
 		}
@@ -537,18 +878,16 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 	if oneYear && len(r.dists) > 0 {
 		fromDate, toDate = day(cutoff), day(end)
 	}
-	mix := map[string]*DistMix{}
 	for _, d := range r.dists {
 		if oneYear && (d.Date <= fromDate || d.Date > toDate) {
 			continue
 		}
-		mix[d.Date] = d.Mix
 		c.Overseas = d.Overseas // 用期間內最新一次的規則
 	}
 	var maxYield, maxEq float64
 	if !oneYear {
 		var why string
-		maxYield, maxEq, why = c.checkHistory(v, r, o, mix)
+		maxYield, maxEq, why = c.checkHistory(v, r, o)
 		if why != "" {
 			return c, why
 		}
@@ -556,18 +895,19 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 
 	recent, stockOnly, freq := r.planDividends(cutoff, end, oneYear)
 	c.Freq = freq
-	cash, yieldSum, split := 0.0, 0.0, false
-	for _, d := range recent {
+	// 近一年有股票分割時，分割前的配息換算成現在的股數（乘上現價 ÷ 除息前股價）。
+	// 殖利率、配息組成、入帳月份和補充保費都用換算後的金額，線性規劃和最後驗算才會一致。
+	scale := make([]float64, len(recent))
+	cash, split := 0.0, false
+	for i, d := range recent {
 		if d.Mixed {
 			return c, reasonPendingDetail
 		}
-		cash += d.Cash
-		y, ok := d.Yield()
-		if !ok {
-			y = d.Cash / c.Price
+		scale[i] = 1
+		if likelySplit(d.PreClose, c.Price) {
+			scale[i], split = c.Price/d.PreClose, true
 		}
-		yieldSum += y
-		split = split || likelySplit(d.PreClose, c.Price)
+		cash += d.Cash * scale[i]
 	}
 	if cash <= 0 {
 		if oneYear {
@@ -577,62 +917,14 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 	}
 	c.CurYield = cash / c.Price * 100
 	if split {
-		c.CurYield = yieldSum * 100
-		c.Note = "近一年疑似股票分割，最近一年殖利率改用每次配息 ÷ 除息前股價"
+		c.Note = "近一年疑似股票分割，分割前的配息改用配息 ÷ 除息前股價計算"
 	}
 
-	// 配息來源：最近一年依金額加權的組成；二代健保：每一次配息有多少要算補充保費。
-	var avg DistMix
-	withMix := 0.0
-	for _, d := range recent {
-		if m := mix[d.Date]; m != nil {
-			w := d.Cash
-			avg.Dividend += m.Dividend * w
-			avg.Interest += m.Interest * w
-			avg.Equalization += m.Equalization * w
-			avg.Capital += m.Capital * w
-			avg.Other += m.Other * w
-			withMix += w
-		}
-	}
-	if withMix > 0 {
-		avg.Dividend /= withMix
-		avg.Interest /= withMix
-		avg.Equalization /= withMix
-		avg.Capital /= withMix
-		avg.Other /= withMix
-		c.Mix = &avg
-	}
-	for _, d := range recent {
-		// 近一年有股票分割時，分割前的配息換算成現在的股數（跟殖利率的算法一致）
-		k := 1.0
-		if likelySplit(d.PreClose, c.Price) {
-			k = c.Price / d.PreClose
-		}
-		p := payment{cash: d.Cash * k, subj: (d.Cash + parValue*d.Stock) * k}
-		if c.Kind == "ETF" {
-			m := mix[d.Date]
-			if m == nil {
-				m = c.Mix // 這一次沒有揭露就用平均；完全沒有資料就當作全部都要算
-			}
-			switch {
-			case c.Overseas:
-				p.subj = 0
-			case m != nil:
-				p.subj = p.cash * m.Subject() / 100
-			}
-		}
-		p.raw = p.subj / k
-		c.pays = append(c.pays, p)
-	}
-	c.pays = append(c.pays, stockOnly...)
-	subj, paid := 0.0, 0.0
-	for _, p := range c.pays {
-		subj += p.subj
-		paid += p.cash
-	}
-	c.Taxable = subj / paid
-	if c.Kind == "ETF" && len(mix) == 0 {
+	// 多年模式的月配平均分到 12 個月；近一年模式即使有 12 筆也依各筆的月份和金額分配。
+	even := !oneYear && c.Freq >= 12
+	c.Mix = r.weightedMix(recent, scale)
+	c.setPays(r, recent, scale, stockOnly, even)
+	if c.Kind == "ETF" && c.Mix == nil && !c.Overseas { // setPays 已經把每一筆都當作全部要算
 		c.Note = joinNote(c.Note, "查不到配息來源，補充保費先當作全部都要算")
 	}
 
@@ -667,19 +959,105 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 		}
 	}
 
-	c.lp = c.Est
-	if o.NHI != nhiAvoid {
-		c.lp = c.Est - nhiRate*c.Taxable*c.CurYield // 保費跟 holding 一樣用最近一年實際配息估
-	}
+	c.setShare(cash, even)
+	return c, ""
+}
 
-	// 預估除息的下個月入帳。近一年模式即使有 12 筆也依各筆的月份和金額分配。
-	if !oneYear && c.Freq >= 12 {
-		for m := range c.Share {
+// weightedMix 是最近一年依金額（換算分割後）加權的配息來源組成；都沒有揭露時回傳 nil。
+func (r *ViewRow) weightedMix(recent []Div, scale []float64) *DistMix {
+	var avg DistMix
+	withMix := 0.0
+	for i, d := range recent {
+		if m := r.mixOn(d.Date); m != nil {
+			w := d.Cash * scale[i]
+			avg.Dividend += m.Dividend * w
+			avg.Interest += m.Interest * w
+			avg.Equalization += m.Equalization * w
+			avg.Capital += m.Capital * w
+			avg.Other += m.Other * w
+			withMix += w
+		}
+	}
+	if withMix <= 0 {
+		return nil
+	}
+	avg.Dividend /= withMix
+	avg.Interest /= withMix
+	avg.Equalization /= withMix
+	avg.Capital /= withMix
+	avg.Other /= withMix
+	return &avg
+}
+
+// setPays 記下最近一年每一次配息（c.pays）和入帳月份（even 時平均分到 12 個月），
+// 以及每配 1 元有多少要算二代健保補充保費（c.Taxable）。
+// ETF 依每一次的配息來源組成計算，只配海外所得的不算；要先設好 c.Mix 和 c.Overseas。
+func (c *Candidate) setPays(r *ViewRow, recent []Div, scale []float64, stockOnly []payment, even bool) {
+	for i, d := range recent {
+		k := scale[i]
+		p := payment{cash: d.Cash * k, subj: (d.Cash + parValue*d.Stock) * k, month: -1}
+		if !even {
+			p.month = r.payMonth(d)
+		}
+		if c.Kind == "ETF" {
+			m := r.mixOn(d.Date)
+			if m == nil {
+				m = c.Mix // 這一次沒有揭露就用平均；完全沒有資料就當作全部都要算
+			}
+			switch {
+			case c.Overseas:
+				p.subj = 0
+			case m != nil:
+				p.subj = p.cash * m.Subject() / 100
+			}
+		}
+		p.raw = p.subj / k
+		c.pays = append(c.pays, p)
+	}
+	c.pays = append(c.pays, stockOnly...)
+	subj, paid := 0.0, 0.0
+	for _, p := range c.pays {
+		subj += p.subj
+		paid += p.cash
+	}
+	c.Taxable = subj / paid
+}
+
+// payMonth 是一次配息的入帳月份（0–11）：ETF 用集保公布的發放日，其他（或查不到發放日）以除息的下個月估算。
+func (r *ViewRow) payMonth(d Div) int {
+	if dist := r.dist(d.Date); dist != nil {
+		if t := mustDay(dist.Pay); !t.IsZero() {
+			return int(t.Month()) - 1
+		}
+	}
+	return int(d.date.Month()) % 12
+}
+
+// setShare 依 c.pays 的入帳月份算出一年的配息在各月份的比例（c.Share、c.Months；even 時平均分到 12 個月），
+// 以及要算補充保費的部分在各月份的比例（c.subjShare）。cash 是一年的現金合計。
+func (c *Candidate) setShare(cash float64, even bool) {
+	subj, spread := 0.0, 0.0 // spread：平均分到 12 個月的部分
+	for _, p := range c.pays {
+		subj += p.subj
+		if p.month < 0 {
+			spread += p.subj
+		}
+	}
+	for m := range c.Share {
+		if even {
 			c.Share[m] = 1.0 / 12
 		}
-	} else {
-		for _, d := range recent {
-			c.Share[int(d.date.Month())%12] += d.Cash / cash
+		if subj > 0 {
+			c.subjShare[m] = spread / subj / 12
+		}
+	}
+	for _, p := range c.pays {
+		if p.month < 0 {
+			continue
+		}
+		c.Share[p.month] += p.cash / cash // 平均分配時這裡只剩只配股的，現金是 0
+		if subj > 0 {
+			c.subjShare[p.month] += p.subj / subj
 		}
 	}
 	for m, s := range c.Share {
@@ -687,11 +1065,12 @@ func evalCandidate(v *View, r *ViewRow, o PlanOpts) (Candidate, string) {
 			c.Months = append(c.Months, m+1)
 		}
 	}
-	return c, ""
 }
 
 // totalReturn 算從 firstY 年第一次除息前買進、一路抱到現在的含息報酬（%）。
-// 領到的現金不再投入；配股（包括只有除權的）會讓股數變多。前後兩次除息前股價差兩倍以上（多半是股票分割）時算不出來，回傳 nil。
+// 領到的現金不再投入；配股（包括只有除權的）會讓股數變多。前後兩次除息前股價差 2.2 倍以上（多半是股票分割）時算不出來，回傳 nil。
+// 門檻刻意比試算換算配息用的 likelySplit（兩倍）寬：腰斬的股票（跌一半多一點）仍算得出負的含息報酬，
+// 會被「賺股息、賠價差」擋下；真實資料裡這種比剛好一比二分割的多（後者會被誤擋）。
 func totalReturn(divs []Div, firstY int, end time.Time, price float64) *float64 {
 	start := -1
 	for i, d := range divs {
@@ -741,6 +1120,31 @@ func median(xs []float64) float64 {
 	return (s[(n-1)/2] + s[n/2]) / 2
 }
 
+// usesOutside：配置 y（對應 used）有沒有投入 pool 以外的標的。
+func usesOutside(used []Candidate, y []float64, pool []Candidate) bool {
+	in := make(map[string]bool, len(pool))
+	for _, c := range pool {
+		in[c.Code] = true
+	}
+	for j, v := range y {
+		if v > 1e-9 && !in[used[j].Code] {
+			return true
+		}
+	}
+	return false
+}
+
+// holdings 是配置裡金額不是零的檔數。
+func holdings(y []float64) int {
+	n := 0
+	for _, v := range y {
+		if v > 1e-9 {
+			n++
+		}
+	}
+	return n
+}
+
 func sum(xs []float64) float64 {
 	t := 0.0
 	for _, x := range xs {
@@ -749,12 +1153,15 @@ func sum(xs []float64) float64 {
 	return t
 }
 
-// payFreq 從配息日期之間的間隔（取中位數，不受某次提早或延後影響）估計一年配幾次。
+// payFreq 從最近五次配息日期之間的間隔（取中位數，不受某次提早或延後影響）估計一年配幾次。
+// 只看最近幾次，改變配息頻率（例如季配改月配）時才不會落後一兩年；
+// 四個間隔的中位數取中間兩個的平均，7 月、11 月這種間隔一長一短的半年配才不會被當成一年三次。
 func payFreq(dates []time.Time) int {
 	if len(dates) < 2 {
 		return 1
 	}
 	sort.Slice(dates, func(i, j int) bool { return dates[i].Before(dates[j]) })
+	dates = dates[max(0, len(dates)-5):]
 	gaps := make([]float64, 0, len(dates)-1)
 	for i := 1; i < len(dates); i++ {
 		if g := dates[i].Sub(dates[i-1]).Hours() / 24; g > 0 {
@@ -774,41 +1181,37 @@ func payFreq(dates []time.Time) int {
 	return best
 }
 
-// solve 把占比不到 1% 的非必選零頭拿掉再算一次（每輪至少少一檔，最多 30 輪），買起來比較單純；
-// 拿掉後湊不出來就用上一輪的結果。回傳實際用到的標的清單和各檔金額；湊不到時金額是 nil。
+// pruneTolerance：拿掉零頭後的本金最多只能比最佳解多這個比例，否則保留零頭。
+const pruneTolerance = 0.001
+
+// solve 先解出本金最少的配法，再把占比不到 1% 的非必選零頭一次拿掉重算；本金多不到 0.1% 才採用，
+// 買起來比較單純又幾乎不多花錢（線性規劃的頂點解本來就只有少數幾檔）。
+// 回傳實際用到的標的清單和各檔金額；湊不到時金額是 nil。
 func solve(pool []Candidate, o PlanOpts, spread int) ([]Candidate, []float64) {
 	y := allocatePlan(pool, o, spread)
-	for round := 0; round < 30 && y != nil; round++ {
-		cutoff := sum(y) * 0.01
-		drop := func(j int, v float64) bool {
-			return v > 1e-9 && v < cutoff && o.Required[pool[j].Code] == 0
+	if y == nil {
+		return pool, nil
+	}
+	total := sum(y)
+	cutoff := total * 0.01
+	var keep, unused []int // 先記索引：多半沒有零頭，不必複製候選
+	for j, v := range y {
+		switch {
+		case v <= 1e-9:
+			unused = append(unused, j) // 沒被選到的也留著，拿掉零頭之後可能要改用它們
+		case v >= cutoff || o.Required[pool[j].Code] > 0:
+			keep = append(keep, j)
 		}
-		remove := 0
-		for j, v := range y {
-			if drop(j, v) {
-				remove++
-			}
-		}
-		if remove == 0 {
-			break
-		}
-		keep := make([]Candidate, 0, len(pool)-remove)
-		for j, v := range y {
-			if v > 1e-9 && !drop(j, v) {
-				keep = append(keep, pool[j])
-			}
-		}
-		// 沒被選到的也留著，拿掉零頭之後可能要改用它們
-		for j, v := range y {
-			if v <= 1e-9 {
-				keep = append(keep, pool[j])
-			}
-		}
-		y2 := allocatePlan(keep, o, spread)
-		if y2 == nil {
-			break
-		}
-		pool, y = keep, y2
+	}
+	if len(keep)+len(unused) == len(pool) {
+		return pool, y // 沒有零頭
+	}
+	pruned := make([]Candidate, 0, len(keep)+len(unused))
+	for _, j := range append(keep, unused...) {
+		pruned = append(pruned, pool[j])
+	}
+	if y2 := allocatePlan(pruned, o, spread); y2 != nil && sum(y2) <= total*(1+pruneTolerance) {
+		return pruned, y2
 	}
 	return pool, y
 }
@@ -819,13 +1222,10 @@ type holdingFloor struct {
 }
 
 func allocatePlan(pool []Candidate, o PlanOpts, spread int) []float64 {
-	caps := capsFor(pool, o)
-	if len(o.Required) == 0 {
-		return allocate(pool, o.EveryMonth, spread, caps)
-	}
-	if spread < 1 || spread > len(pool) || o.Monthly <= 0 {
+	if o.Monthly <= 0 {
 		return nil
 	}
+	caps := capsFor(pool, o)
 	floors := make([]holdingFloor, 0, len(o.Required))
 	for j, c := range pool {
 		if shares := o.Required[c.Code]; shares > 0 {
@@ -839,39 +1239,44 @@ func allocatePlan(pool []Candidate, o PlanOpts, spread int) []float64 {
 	if len(floors) != len(o.Required) {
 		return nil // 有必選股不在候選池裡
 	}
-	amounts, _, _ := solveDual(pool, o.EveryMonth, spread, caps, floors...)
-	return amounts
+	return allocate(pool, o.EveryMonth, spread, caps, floors...)
 }
 
 // allocate 找出本金最少的配法：每個月（everyMonth 時是 12 個月的每一個月，否則是全年平均每月）至少領到 1 元，
-// 每一檔最多占投入總額的 1/spread；caps 不是 nil 時，第 j 檔最多投入 caps[j]（無限大表示不限）。
+// 每一檔最多占投入總額的 1/spread；caps 不是 nil 時，第 j 檔最多投入 caps[j]（無限大表示不限）；floors 是必選股的最低投入。
 // 回傳各檔要投入多少（以「每月目標 1 元」為單位，乘上每月目標就是元）；湊不到時回傳 nil。
-func allocate(cands []Candidate, everyMonth bool, spread int, caps []float64) []float64 {
+func allocate(cands []Candidate, everyMonth bool, spread int, caps []float64, floors ...holdingFloor) []float64 {
 	if spread < 1 || spread > len(cands) {
 		return nil
 	}
-	if !everyMonth {
+	if !everyMonth && len(floors) == 0 {
 		return allocateAverage(cands, spread, caps)
 	}
-	if len(cands) > 32 {
-		return allocateMonthly(cands, spread, caps)
-	}
-	return allocateLP(cands, true, spread, caps)
+	return allocateLP(cands, everyMonth, spread, caps, floors...)
 }
 
-func allocateLP(cands []Candidate, everyMonth bool, spread int, caps []float64) []float64 {
-	amounts, _, _ := solveDual(cands, everyMonth, spread, caps)
-	return amounts
+// monthRate 是每投入 1 元在第 m 個月預估領到多少（全年平均時只有 m = 0，是平均每月）。
+// 線性規劃的限制、欄生成的定價、候選池的排序和整數股的收入都用它，四者才會一致。
+func (c *Candidate) monthRate(m int, everyMonth bool) float64 {
+	if everyMonth {
+		return c.lp/100*c.Share[m] + c.premShift[m]
+	}
+	return c.lp / 100 / 12
+}
+
+// periods 是收入要達標的期數（monthRate 的 m 從 0 到 periods−1）：每個月都要入帳時 12 期，全年平均只有 1 期。
+func periods(everyMonth bool) int {
+	if everyMonth {
+		return 12
+	}
+	return 1
 }
 
 // 「本金最少、收入至少多少」直接用單形法解要兩階段；它的對偶問題原點就可行，
 // 解完後對偶問題每一條限制的影子價格，剛好就是原問題各檔要投入的金額。
+// 湊不到時金額是 nil，另外兩個回傳值改成對偶問題的無界方向；單形法沒有收斂時三個都是零值。
 func solveDual(cands []Candidate, everyMonth bool, spread int, caps []float64, floors ...holdingFloor) ([]float64, []float64, float64) {
-	n := len(cands)
-	months := 1
-	if everyMonth {
-		months = 12
-	}
+	n, months := len(cands), periods(everyMonth)
 	var capped []int
 	for j := range cands {
 		if caps != nil && !math.IsInf(caps[j], 1) {
@@ -891,11 +1296,7 @@ func solveDual(cands []Candidate, everyMonth bool, spread int, caps []float64, f
 	for j, c := range cands {
 		row := matrix[j*nv : (j+1)*nv]
 		for m := 0; m < months; m++ {
-			if everyMonth {
-				row[m] = c.lp / 100 * c.Share[m]
-			} else {
-				row[m] = c.lp / 100 / 12
-			}
+			row[m] = c.monthRate(m, everyMonth)
 		}
 		if spread > 1 {
 			for i := 0; i < n; i++ {
@@ -919,9 +1320,10 @@ func solveDual(cands []Candidate, everyMonth bool, spread int, caps []float64, f
 		obj[col] = floor.amount
 	}
 	z, y := simplex(A, b, obj)
-	if y == nil {
-		return nil, nil, 0
+	if z == nil {
+		return nil, nil, 0 // 沒有收斂
 	}
+	// y 是 nil 時對偶無界：原問題湊不到，z 是無界方向（每月收入、分散限制的部分），allocateLP 用來找能補上的標的。
 	for j := range y {
 		y[j] = max(y[j], 0) // 去掉浮點誤差造成的 -0.0000000001
 	}
@@ -930,7 +1332,7 @@ func solveDual(cands []Candidate, everyMonth bool, spread int, caps []float64, f
 
 // simplex 解「最大化 c·z，限制 A z ≤ b、z ≥ 0」，b 都要 ≥ 0（原點可行）。
 // 直接更新傳入的 A、b、c，欄位只存非基底變數。用 Bland 規則選進出變數，避免退化時繞圈。
-// 回傳最佳解 z 和每一條限制的影子價格（對偶解）；無界時都回傳 nil。
+// 回傳最佳解 z 和每一條限制的影子價格（對偶解）；無界時回傳無界方向和 nil；轉太多次沒有收斂時都回傳 nil。
 func simplex(A [][]float64, b, c []float64) ([]float64, []float64) {
 	m, n := len(A), len(c)
 	columns := make([]int, n)
@@ -941,14 +1343,21 @@ func simplex(A [][]float64, b, c []float64) ([]float64, []float64) {
 	for i := range basis {
 		basis[i] = n + i
 	}
-	const eps = 1e-11
+	// eps 判斷還能不能改進，要跟目標係數的大小成比例：必選股很大、目標很小時係數可以差到百萬倍，
+	// 固定的門檻會把捨入誤差當成還能改進，選進一欄卻找不到主元而誤判成無界。
+	// 主元要大於 pivotEps，太小的主元只是捨入誤差，拿來除會讓整張表失真。
+	const eps, pivotEps = 1e-11, 1e-9
+	gainEps := eps
+	for _, x := range c {
+		gainEps = max(gainEps, eps*math.Abs(x))
+	}
 	for iter := 0; ; iter++ {
 		if iter == 20000 { // 轉了 2 萬次還沒收斂：不要把半途的結果當成答案
 			return nil, nil
 		}
 		col := -1
 		for j, gain := range c {
-			if gain > eps && (col < 0 || columns[j] < columns[col]) {
+			if gain > gainEps && (col < 0 || columns[j] < columns[col]) {
 				col = j
 			}
 		}
@@ -957,7 +1366,7 @@ func simplex(A [][]float64, b, c []float64) ([]float64, []float64) {
 		}
 		row, best := -1, 0.0
 		for i := 0; i < m; i++ {
-			if A[i][col] <= eps {
+			if A[i][col] <= pivotEps {
 				continue
 			}
 			r := b[i] / A[i][col]
@@ -965,8 +1374,17 @@ func simplex(A [][]float64, b, c []float64) ([]float64, []float64) {
 				row, best = i, r
 			}
 		}
-		if row < 0 {
-			return nil, nil
+		if row < 0 { // 無界：沿著這一欄可以一直增加
+			ray := make([]float64, n)
+			if columns[col] < n {
+				ray[columns[col]] = 1
+			}
+			for i, bv := range basis {
+				if bv < n {
+					ray[bv] = -A[i][col]
+				}
+			}
+			return ray, nil
 		}
 		// 把離開基底的變數放回同一欄，省去另建單位矩陣和複製整張表。
 		pivot := A[row]
@@ -981,7 +1399,8 @@ func simplex(A [][]float64, b, c []float64) ([]float64, []float64) {
 			if i == row || f == 0 {
 				continue
 			}
-			b[i] -= f * b[row]
+			// 退化的主元會讓右手邊變成 -1e-16 之類的負數，當成 0：負的比值會破壞可行性，Bland 規則也就不保證不循環
+			b[i] = max(b[i]-f*b[row], 0)
 			line[col] = 0
 			for j, x := range pivot {
 				line[j] -= f * x

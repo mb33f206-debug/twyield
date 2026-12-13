@@ -3,8 +3,10 @@ window.twyieldPages = (() => {
   "use strict";
   let version = "", worker, nextID = 0;
   const pending = new Map();
-  async function data(file) {
+  // missingOK：檔案不存在（404）時回傳 null，不當成讀取失敗。
+  async function data(file, missingOK) {
     const response = await fetch("./data/" + file + ".json" + version, {cache: "no-cache"});
+    if (missingOK && response.status === 404) return null;
     if (!response.ok) throw new Error("讀取網站資料失敗，請稍後重新整理。");
     return response.json();
   }
@@ -47,8 +49,9 @@ window.twyieldPages = (() => {
       case "/api/stock": {
         const code = url.searchParams.get("code") || "";
         if (/^[A-Z0-9]{2,}$/.test(code)) {
-          const stocks = await data("stocks/" + code.slice(0, 2));
-          if (Object.hasOwn(stocks, code)) return stocks[code];
+          // 沒有任何代號用這兩個字開頭時，檔案本來就不存在：同樣是找不到，重新整理也沒用
+          const stocks = await data("stocks/" + code.slice(0, 2), true);
+          if (stocks && Object.hasOwn(stocks, code)) return stocks[code];
         }
         throw new Error("找不到這個代號");
       }

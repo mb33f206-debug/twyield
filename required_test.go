@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,11 +61,9 @@ func TestRequiredPortfolioAndCache(t *testing.T) {
 		if p.Warn != "" || p.Pool != planPool+1 || p.Net < 12*o.Monthly {
 			t.Fatalf("必選股沒納入或收入不足：%s，候選 %d 檔，年領 %.2f", p.Warn, p.Pool, p.Net)
 		}
+		checkRounded(t, p.portfolio, o, o.Spread)
 		got := 0
 		for _, h := range p.Holdings {
-			if h.Weight > 100/float64(o.Spread)+1e-7 {
-				t.Fatal("必選配置後超過分散上限")
-			}
 			if h.Code == "0056" {
 				got = h.Shares
 			}
@@ -129,18 +128,69 @@ func TestRequiredPlanAPI(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &p) != nil || p.AutoCapital <= 0 || p.Required["0056"] != 100 {
 		t.Fatalf("必選股 API 回應異常：%d，%s", w.Code, p.Warn)
 	}
-	for code, floor := range p.Required {
-		held := 0
-		for _, h := range p.Holdings {
-			if h.Code == code {
-				held = h.Shares
-			}
-		}
-		if held < floor {
-			t.Fatalf("必選股 %s 只有 %d 股", code, held)
-		}
-	}
+	checkRounded(t, p.portfolio, p.PlanOpts, p.Spread)
 	if w := req("required=0056&exclude=0056"); w.Code != http.StatusBadRequest {
 		t.Fatalf("必選與排除衝突卻回傳 %d", w.Code)
+	}
+
+	// 網頁只拿前 30 檔候選（按「再顯示」時用 shown 加大），全部的檔數在 matched。
+	codes := func(params string) ([]string, int) {
+		t.Helper()
+		var p Plan
+		if w := req(params); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &p) != nil {
+			t.Fatalf("%s 回應異常：%d", params, w.Code)
+		}
+		var out []string
+		for _, c := range p.Candidates {
+			out = append(out, c.Code)
+		}
+		return out, p.Matched
+	}
+	all, matched := codes("shown=100000")
+	if len(all) != matched || matched <= candidatesShown {
+		t.Fatalf("全部候選 %d 檔，matched 是 %d", len(all), matched)
+	}
+	for params, want := range map[string]int{"": candidatesShown, "shown=-5": candidatesShown, "shown=x": candidatesShown, "shown=60": 60} {
+		got, n := codes(params)
+		if n != matched || !slices.Equal(got, all[:want]) {
+			t.Fatalf("%q 應回傳前 %d 檔、matched %d，得到 %d 檔、matched %d", params, want, matched, len(got), n)
+		}
+	}
+}
+
+func TestPlanKey(t *testing.T) {
+	base := PlanOpts{Monthly: 100, Years: 5, Spread: 5, NHI: nhiDeduct, Exclude: map[string]bool{"A": true}}
+	same := base
+	same.Monthly, same.Spread = 999, 20
+	if base.planKey() != same.planKey() {
+		t.Fatal("月領目標或分散檔數不該影響快取鍵")
+	}
+	empty, none := base, base
+	empty.Exclude, empty.Required = map[string]bool{}, map[string]int{}
+	none.Exclude = nil
+	if empty.planKey() != none.planKey() {
+		t.Fatal("空的排除或必選清單要跟沒有清單一樣")
+	}
+	changes := []func(*PlanOpts){
+		func(o *PlanOpts) { o.EveryMonth = true },
+		func(o *PlanOpts) { o.Years = 3 },
+		func(o *PlanOpts) { o.Kind = "ETF" },
+		func(o *PlanOpts) { o.KeepLoss = true },
+		func(o *PlanOpts) { o.KeepUneven = true },
+		func(o *PlanOpts) { o.CountEq = true },
+		func(o *PlanOpts) { o.NHI = nhiAvoid },
+		func(o *PlanOpts) { o.Exclude = map[string]bool{"A:true B": true} },
+		func(o *PlanOpts) { o.Exclude = map[string]bool{"A": true, "B": true} },
+		func(o *PlanOpts) { o.Required = map[string]int{"0056": 1} },
+		func(o *PlanOpts) { o.Required = map[string]int{"0056": 2} },
+	}
+	seen := map[string]int{base.planKey(): -1}
+	for i, change := range changes {
+		o := base
+		change(&o)
+		if j, dup := seen[o.planKey()]; dup {
+			t.Fatalf("第 %d 個設定和第 %d 個的快取鍵一樣", i, j)
+		}
+		seen[o.planKey()] = i
 	}
 }

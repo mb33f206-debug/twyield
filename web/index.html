@@ -277,7 +277,7 @@ table.data td.act { width: 1%; }
 
   <section id="planView" hidden>
     <div class="plan-form">
-      <label class="big">每個月想領 <input type="number" id="pMonthly" min="1" step="1000" inputmode="numeric"> 元</label>
+      <label class="big">每個月想領 <input type="number" id="pMonthly" min="0" step="1000" inputmode="numeric"> 元</label>
       <div class="field">怎麼算
         <div class="seg" data-p="mode" role="group" aria-label="怎麼算">
           <button type="button" data-v="avg">平均每月</button>
@@ -301,7 +301,7 @@ table.data td.act { width: 1%; }
       </div>
       <div class="field">二代健保補充保費
         <div class="seg" data-p="nhi" role="group" aria-label="二代健保補充保費">
-          <button type="button" data-v="deduct" title="單筆股利、利息達 2 萬元扣 2.11%，用扣完的金額算">扣掉補充保費</button>
+          <button type="button" data-v="deduct" title="單筆股利、利息達 2 萬元扣 2.11%，用扣完的金額算；壓在 2 萬以下比較省本金的標的會自動壓">扣掉補充保費</button>
           <button type="button" data-v="avoid" title="限制每一檔的股數，讓每一筆要算補充保費的金額都不到 2 萬元">每筆壓在 2 萬以下</button>
         </div>
       </div>
@@ -606,7 +606,7 @@ document.querySelectorAll("nav.tabs button").forEach(b => b.addEventListener("cl
   history.replaceState(null, "", location.pathname + (isPlan ? "#plan" : ""));
   $("#listView").hidden = isPlan;
   $("#planView").hidden = !isPlan;
-  if (isPlan) { if (!planData) schedulePlan(0); return; }
+  if (isPlan) { if (!planData) schedulePlan(0); else redrawMonths(); return; }
   if (state.tab === "upcoming") state.sort = {key: "next", dir: 1};
   state.page = 0; buildHead(); render();
 }));
@@ -970,7 +970,7 @@ async function runPlan(seq) {
     return;
   }
   const q = new URLSearchParams({monthly: plan.monthly, mode: plan.mode, years: plan.years, kind: plan.kind,
-    k: plan.k, nhi: plan.nhi, exclude: plan.exclude.join(",")});
+    k: plan.k, nhi: plan.nhi, exclude: plan.exclude.join(","), shown: candShown});
   const required = Object.entries(plan.required).map(([code, shares]) => code + ":" + shares);
   if (required.length) q.set("required", required.join(","));
   if (plan.years !== "1") {
@@ -1061,7 +1061,7 @@ function renderPlan() {
         `<button type="button" data-k="${c.spread}" aria-pressed="${c.spread === d.spread}">至少 ${c.spread} 檔 ${wan(c.capital)}</button>`).join("")}</div>`);
     }
     parts.push(`<section class="card"><h3>要買的標的</h3>
-      <div class="sub">買進股數包含零股。為符合單檔占比上限，可能額外買進少量股數。點選個股可查看歷年配息。</div>
+      <div class="sub">買進股數包含零股。股數是整數，單檔占比可能超過上限，但最多多出一股的金額。點選個股可查看歷年配息。</div>
       <div class="table-scroll"><table class="data">
         <thead><tr><th class="l">代號</th><th class="l">名稱</th><th class="l">類型</th><th>股價</th><th>買進</th><th>金額</th><th>占比</th>
           ${yieldHead}<th>預估年領</th>
@@ -1084,7 +1084,7 @@ function renderPlan() {
         </tbody></table></div></section>`);
     parts.push(`<section class="card"><h3>每個月預估入帳</h3>
       <div class="sub">${d.everyMonth ? "每個月都達到目標。" : "全年合計達標，各月份會有多有少；想要每個月都有，改選「每個月都要入帳」。"}
-        入帳月份用除息月份的下一個月估算，金額已扣掉補充保費。</div>
+        入帳月份：ETF 依集保公布的發放日，查不到時和股票一樣用除息月份的下一個月估算${recent ? "" : "；每月配息的標的平均分到 12 個月"}。金額已扣掉補充保費。</div>
       <div class="chart" id="monthChart"></div></section>`);
   }
 
@@ -1093,11 +1093,11 @@ function renderPlan() {
       `<span class="chip">${esc(c.code)} ${esc(c.name)}<button type="button" data-in="${esc(c.code)}" aria-label="加回 ${esc(c.code)}">×</button></span>`).join("")}</div>`);
   }
 
-  const list = cands.slice(0, candShown);
+  const list = cands.slice(0, candShown), matched = d.matched ?? cands.length;
   const criteria = recent
     ? `依近一年試算殖利率排序。原始殖利率包含 ETF 收益平準金，試算時${eqHint}。兩者皆未扣補充保費。`
     : `${d.fromYear}–${d.toYear} 年每一年都有配現金、最近一年還有配${d.keepUneven ? "" : "、最差一年至少有中位數的一半"}${d.keepLoss ? "" : "、含息報酬不是負的"}，依保守殖利率排序。`;
-  parts.push(`<section class="card"><h3>符合條件的標的（${cands.length} 檔）</h3>
+  parts.push(`<section class="card"><h3>符合條件的標的（${matched} 檔）</h3>
     <div class="sub">${criteria}
       配置時從其中 ${d.pool} 檔裡挑，包含必選股、殖利率較高的標的及按月入帳所需的標的。</div>
     ${cands.length ? `<div class="table-scroll"><table class="data">
@@ -1112,7 +1112,7 @@ function renderPlan() {
           <td>${signed(c.totalRet)}</td><td>${c.streak}${c.streakAll ? "+" : ""} 年</td>`}
         <td class="l">${monthsText(c.months)}</td><td class="l">${sourceText(c)}</td>
         <td class="act">${pickActions(c.code, "排除")}</td></tr>`).join("")}</tbody></table></div>
-      ${cands.length > candShown ? `<button type="button" class="btn" id="moreCands" style="margin-top:10px">再顯示 30 檔</button>` : ""}` : ""}
+      ${matched > list.length ? `<button type="button" class="btn" id="moreCands" style="margin-top:10px">再顯示 30 檔</button>` : ""}` : ""}
     </section>`);
 
   if (reasons.length) {
@@ -1121,21 +1121,21 @@ function renderPlan() {
   parts.push(`<details class="method card"><summary>怎麼算的、有哪些沒算進去</summary><ul>
     <li>必選股也要符合篩選條件。最低股數是下限，試算可能分配更多。若有一檔無法納入，會說明原因並暫停顯示組合。解除必選後，該檔仍可能由系統選入。</li>
     ${recent ? `
-    <li>「原始殖利率」用各檔資料日往前 12 個月已除息的每股現金股利合計除以現價。疑似股票分割時，改用每筆配息除以除息前股價後加總。</li>
+    <li>「原始殖利率」用各檔資料日往前 12 個月已除息的每股現金股利合計除以現價。疑似股票分割時（除息前股價超過現價兩倍），分割前的配息改用配息除以除息前股價，其他配息仍除以現價。</li>
     <li>「近一年試算殖利率」以原始殖利率為基礎，${eqHint}。不限連續配息年數，不檢查配息穩定性或含息報酬，也不用多年中位數限制高額配息。</li>` : `
     <li>只留配息穩定的：最近 ${d.years} 個完整年度（${d.fromYear}–${d.toYear}）每一年都有配現金，而且最近一年還有在配。</li>
     <li>每一檔的「保守殖利率」取兩個數字裡比較低的：最近一年配息 ÷ 現在股價，以及近 ${d.years} 年每年殖利率的中位數。</li>
     <li>用中位數不用平均數，是為了不被某一年賣地、賣廠發的特別股利拉高。例如五年殖利率是 2%、2%、2%、2%、30%，平均是 7.6%，中位數是 2%。</li>
     <li>配息忽高忽低：最差那一年的殖利率連中位數的一半都不到，例如前幾年只配 1%、最近幾年突然配到 8%，預設不列入，因為以後很可能又掉回去。</li>
     <li>「賺股息、賠價差」：從 ${d.fromYear} 年第一次除息前買進、抱到現在，股價跌掉的比領到的股息還多。預設不列入。</li>`}
-    <li>每檔最多占實際投入本金的 1/${d.spread}。試算會將股數進位，再調整持股並檢查占比與實領金額。選「每個月都要入帳」時，入帳最少的月份也要達標。</li>
+    <li>至少分散 ${d.spread} 檔，每檔最多占實際投入本金的 1/${d.spread}：股數是整數，少買一股後不超過就算符合（只買一股時，這一股本身不能超過）。試算會將股數進位，再調整持股並檢查占比與實領金額。選「每個月都要入帳」時，入帳最少的月份也要達標。</li>
     <li>收益平準金：ETF 在大家申購時先從申購款留下來、之後拿來配息的錢，配出來等於拿回自己的本金（基金淨值會跟著減少）。${recent ? "" : d.countEq ? "目前設定把它也算成收入。" : "預設把這部分從每一年的殖利率扣掉，不算收入（中位數、最低一年也是扣完的）。"}
       配息來源用投信公告的預估組成（集保基金資訊觀測站）${recent ? "。" : "，大約 2023 年以後才有，更早的年度沒辦法扣。"}</li>
     <li>配息來源大多是「資本利得」的 ETF（賣股票賺的價差），行情不好時配息可能縮水；「股利」「利息」比較穩定。</li>
     <li>二代健保補充保費：單次給付的股利所得或利息所得達 2 萬元，扣 2.11%。股票的現金股利全部算（配股以面額每股 10 元算）；
       ETF 只算股利所得和國內的利息所得，收益平準金、資本利得不算，只配海外所得的 ETF（多數海外債券 ETF）不扣。
       ${d.nhi === "avoid" ? "目前設定限制每一檔的股數，讓每一筆要算的金額都不到 2 萬元（以最近一年的實際配息估算），所以會多分散一些。"
-        : "目前設定先假設每一筆都會被扣，用扣完的金額配置；實際上不到 2 萬的不會扣，領到的會比目標多一點。"}
+        : "目前設定把買得不多、壓得住的標的每一筆都壓在 2 萬以下（不必扣，比較省本金），其他的先假設每一筆都會被扣，用扣完的金額配置；實際上不到 2 萬的不會扣，領到的會比目標多一點。保費算在那一筆入帳的月份。"}
       衛福部曾提出改成一年累計超過 2 萬就扣，行政院已指示暫緩；如果將來改制，「每筆壓在 2 萬以下」就沒有用了。</li>
     <li>沒算進去的：買賣手續費、股利所得稅、未來股價漲跌和配息變化。${recent ? "" : "含息報酬沒有把股息再投入。"}</li>
     <li>這是用過去的配息紀錄推估，不保證未來，也不是投資建議。買之前請再看一下各檔的配息政策和配息來源。</li>
@@ -1153,7 +1153,7 @@ $("#planOut").addEventListener("click", e => {
   if (ex) return excludeCode(ex.dataset.ex);
   if (inc) return includeCode(inc.dataset.in);
   if (k) return setPlan({k: +k.dataset.k});
-  if (e.target.id === "moreCands") { candShown += 30; return renderPlan(); }
+  if (e.target.id === "moreCands") { candShown += 30; return schedulePlan(0); }
   const tr = e.target.closest("tr[data-code]");
   if (tr) openDetail(tr.dataset.code);
 });
@@ -1189,13 +1189,20 @@ function drawMonths(box, d) {
   box.querySelectorAll(".hit").forEach(el => {
     const i = +el.dataset.i;
     el.addEventListener("mouseenter", () => {
-      const by = (d.holdings || []).map(h => ({h, v: (h.annual - h.premium) * h.share[i]})).filter(x => x.v > 0.5).sort((a, b) => b.v - a.v);
+      // 各檔這個月預估入帳，補充保費從那一筆入帳的月份扣；只配股、沒有現金的月份是負的（要另外繳保費）
+      const by = (d.holdings || []).map(h => ({h, v: h.byMonth[i]})).filter(x => Math.abs(x.v) >= 0.5).sort((a, b) => b.v - a.v);
       const html = `<b>${i + 1} 月預估入帳 ${int(vals[i])} 元</b>` +
-        (by.length ? "<br>" + by.map(x => `${esc(x.h.code)} ${esc(x.h.name)}　${int(x.v)} 元`).join("<br>") : "<br>這個月沒有配息入帳");
+        (by.length ? "<br>" + by.map(x => `${esc(x.h.code)} ${esc(x.h.name)}　${x.v < 0 ? "要繳補充保費 " + int(-x.v) : int(x.v)} 元`).join("<br>") : "<br>這個月沒有配息入帳");
       tipAt(box, tip, html, m.l + band * i + band / 2, vals[i] > 0 ? yv(Math.max(vals[i], d.monthly)) : ty);
     });
     el.addEventListener("mouseleave", () => tip.style.opacity = 0);
   });
+}
+
+// 圖表隱藏時量到的寬度是 0，會用預設寬度畫：切回存股規劃或縮放視窗時重畫。
+function redrawMonths() {
+  const box = $("#monthChart");
+  if (planData && box && !$("#planView").hidden) drawMonths(box, planData);
 }
 
 let resizeTimer;
@@ -1203,7 +1210,7 @@ window.addEventListener("resize", () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     if (detail) renderDetail();
-    if (planData && !$("#planView").hidden && planData.holdings) drawMonths($("#monthChart"), planData);
+    redrawMonths();
   }, 150);
 });
 
@@ -1215,10 +1222,16 @@ window.addEventListener("resize", () => {
     for (const a of document.querySelectorAll("a[download]")) {
       const kind = a.getAttribute("href").split("/").pop();
       a.href = "./data/" + kind + ".csv";
+      a.dataset.kind = kind;
     }
   }
   syncPlanForm();
   await loadStatus();
+  // 靜態網站的 CSV 檔名跟桌面版一樣帶資料日期（前綴同 csv.go 的 csvFiles），不然瀏覽器會存成 main.csv
+  if (isPages && state.status?.dataDate) {
+    const prefix = {main: "tw_yield_", history: "tw_div_history_"}, date = state.status.dataDate.replaceAll("-", "");
+    for (const a of document.querySelectorAll("a[download]")) a.download = prefix[a.dataset.kind] + date + ".csv";
+  }
   // 網址後面加 #plan 直接打開存股規劃，加 #0056 直接打開那一檔
   const code = decodeURIComponent(location.hash.slice(1));
   if (code === "plan") $('nav.tabs button[data-tab="plan"]').click();

@@ -15,7 +15,7 @@ async function start() {
     binary("./planner.wasm").then(bytes => WebAssembly.instantiate(bytes, go.importObject)),
     binary("./data/planner.bin")
   ]);
-  go.run(module.instance).catch(() => { throw new Error("試算引擎已停止"); });
+  go.run(module.instance); // 程式結束（包括 panic）時這個 Promise 只會 resolve，不會進 .catch
   const error = self.twyieldInit(new Uint8Array(data));
   if (error) throw new Error(error);
 }
@@ -24,7 +24,9 @@ let ready;
 self.onmessage = async ({data: {id, query}}) => {
   try {
     await (ready ??= start());
-    const result = JSON.parse(self.twyieldPlan(query));
+    const raw = self.twyieldPlan(query);
+    if (typeof raw !== "string") throw new Error("試算引擎已停止"); // panic 的那一次呼叫會回傳 undefined；下一次會重新載入
+    const result = JSON.parse(raw);
     self.postMessage({id, result, error: result.error});
   } catch (err) {
     ready = null;
